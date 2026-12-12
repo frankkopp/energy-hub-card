@@ -290,7 +290,9 @@ class EnergyHubCard extends HTMLElement {
                 background:var(--ha-card-background,var(--card-background-color,#1c1c1c));
                 cursor:pointer;text-align:center;line-height:1.15;
                 transition:border-color .5s,box-shadow .5s,opacity .5s}
-          .node.home{border-width:4px;cursor:default}
+          .node.home{border-width:4px;border-color:transparent;cursor:default}
+          .node.home .src{position:absolute;left:-4px;top:-4px;overflow:visible;pointer-events:none}
+          .node.home .src circle{fill:none;stroke-width:4;transition:stroke-dasharray .8s,stroke-dashoffset .8s}
           .node.idle{opacity:.5}
           .node.on{box-shadow:0 0 var(--ng,14px) var(--ngs,-2px) var(--c)}
           .node ha-icon{--mdc-icon-size:var(--isz,22px);display:flex;color:var(--primary-text-color)}
@@ -673,7 +675,7 @@ class EnergyHubCard extends HTMLElement {
     });
 
     // ---- nodes
-    this._addNode('home', sx, sy, hr * 2, { icon: 'mdi:home', color: col.grid, home: true });
+    this._addNode('home', sx, sy, hr * 2, { icon: 'mdi:home', color: col.grid, home: true, colors: col });
     this._addNode('grid', gx, sy, pw, {
       pylon: true, box: { l: gx - pw / 2, t: sy + pTop, w: pw, h: pBot - pTop }, color: col.grid, entity: c.grid,
     });
@@ -759,6 +761,30 @@ class EnergyHubCard extends HTMLElement {
       if (o.icon) icon.setAttribute('icon', o.icon);
       if (!o.icon || o.noIcon || (o.dropIconWhenSmall && this._layoutInfo.u < 0.75)) icon.style.display = 'none';
     }
+    let segs = null;
+    if (o.home) {
+      // ring round the house showing where its power comes from: one arc per source, length = share
+      const sz = size;
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('class', 'src');
+      svg.setAttribute('width', sz);
+      svg.setAttribute('height', sz);
+      svg.setAttribute('viewBox', `0 0 ${sz} ${sz}`);
+      segs = [o.colors.grid, o.colors.battery, o.colors.solar].map((colr) => {
+        const ci = document.createElementNS(ns, 'circle');
+        ci.setAttribute('cx', sz / 2);
+        ci.setAttribute('cy', sz / 2);
+        ci.setAttribute('r', sz / 2 - 2);
+        ci.setAttribute('pathLength', '100');
+        ci.setAttribute('stroke', colr);
+        ci.setAttribute('transform', `rotate(-90 ${sz / 2} ${sz / 2})`);
+        ci.setAttribute('stroke-dasharray', '0 100');
+        svg.appendChild(ci);
+        return ci;
+      });
+      el.appendChild(svg);
+    }
     if (o.label) {
       const text = ehcSplitLabel(o.label, o.noIcon ? 3 : 2);
       const longest = Math.max(...text.split('\n').map((l) => l.length));
@@ -778,7 +804,7 @@ class EnergyHubCard extends HTMLElement {
     this._stage.appendChild(el);
     this._nodes.set(key, {
       el, icon, val: el.querySelector('.val'), val2: el.querySelector('.val2'),
-      top: el.querySelector('.top'), sub: el.querySelector('.sub'),
+      top: el.querySelector('.top'), sub: el.querySelector('.sub'), segs,
     });
   }
 
@@ -852,17 +878,17 @@ class EnergyHubCard extends HTMLElement {
     const hubLoad = Math.max(0, toHub + S + dis); // solar feeds the house directly
 
 
+    // the wires to the loads keep their original grid / battery colour mix; only the solar wire is yellow
     const sup = [
       [Math.max(0, toHub), col.grid],
       [dis, col.battery],
-      [S, col.solar],
     ].filter((s) => s[0] > 0);
     const supTot = sup.reduce((a, s) => a + s[0], 0);
     const mix = supTot > 0 ? sup.map((s) => [s[0] / supTot, s[1]]) : [[1, col.grid]];
     const hubColor = [[Math.max(0, toHub), col.grid], [dis, col.battery], [S, col.solar]].reduce((a, b) => (b[0] > a[0] ? b : a))[1];
 
     // ---- wires
-    this._flow('grid', toHub, toHub >= 0 ? [[1, col.grid]] : [[1, S > 0 ? col.solar : col.battery]]);
+    this._flow('grid', toHub, toHub >= 0 ? [[1, col.grid]] : [[1, col.battery]]);
     if (c.solar) this._flow('sol', S, [[1, col.solar]]);
     this._flow('bat', dis, [[1, col.battery]]);
     this._flow('gb', chg, [[1, col.grid]]);
@@ -901,6 +927,18 @@ class EnergyHubCard extends HTMLElement {
         sn.icon.innerHTML = ehcSolarSvg(q / 50, this._uid, col.solar);
       }
       this._node('sol', { val: ehcFmt(S), valColor: S >= thr ? col.solar : '', sub: 'Solar', active: S >= thr });
+    }
+    const hn = this._nodes.get('home');
+    if (hn && hn.segs) {
+      const parts = [Math.max(0, toHub), dis, S];
+      const tot = parts.reduce((a, b) => a + b, 0);
+      let at = 0;
+      hn.segs.forEach((ci, i) => {
+        const len = tot > 0 ? (parts[i] / tot) * 100 : i === 0 ? 100 : 0; // nothing supplying: ring stays grid colour
+        ci.setAttribute('stroke-dasharray', `${len.toFixed(2)} ${(100 - len).toFixed(2)}`);
+        ci.setAttribute('stroke-dashoffset', (-at).toFixed(2));
+        at += len;
+      });
     }
     this._node('home', { val: ehcFmt(hubLoad), sub: 'House', active: true, color: hubColor });
     this._node('grid', {
