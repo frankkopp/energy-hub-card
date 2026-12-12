@@ -7,7 +7,7 @@ running along each wire at a speed that follows the power flowing.
 
 - Pylon for the grid, tall battery graphic (fill follows state of charge, purple shimmer while charging, outline glows
   green to red as discharge approaches the inverter limit)
-- Optional solar panel icon: the sun, rays and panel cells light up in proportion to output, with its own wire to the house
+- Optional solar panel icon: the sun, rays and panel cells light up in proportion to total output, with a cable to the house and (optionally) one straight to the battery, each with its own reading
 - Grid-fed loads such as an EV charger sit above the pylon, fed from the grid rather than the battery
 - Up to 19 loads in two rings around the house; outer connectors fork into two curves as the count grows
 - Ring loads auto-hide when idle; each device keeps its colour; glow grows with power
@@ -39,8 +39,9 @@ grid: sensor.grid_power            # + import, - export (grid_invert: true to fl
 battery_charge: sensor.battery_charge_power
 battery_discharge: sensor.battery_discharge_power
 battery_soc: sensor.battery_soc
-solar: sensor.solar_power          # optional: total solar generation (W)
-solar_max_power: 6000              # W - icon fully lit at this output
+solar: sensor.solar_power          # optional: solar going to the house (W)
+solar_battery: sensor.solar_to_battery  # optional: solar going straight into the battery (W)
+solar_max_power: 6000              # W - total array capacity, icon fully lit at this output
 inverter_limit: 11000              # W
 fuse_rating: 100                   # A
 devices:
@@ -63,8 +64,9 @@ devices:
 | `grid_voltage` | `230` | Number or voltage sensor |
 | `battery_charge` / `battery_discharge` | | Power into / out of the battery (W) |
 | `battery_soc` | | State of charge (%) |
-| `solar` | | Optional solar generation sensor (W). Adds a solar icon feeding the house |
-| `solar_max_power` | `6000` | W at which the solar icon is fully lit |
+| `solar` | | Optional: solar power going to the house (W). Adds a solar icon with a cable to the house |
+| `solar_battery` | | Optional: solar power going straight into the battery (W). Adds a second cable from the panel to the battery |
+| `solar_max_power` | `6000` | Total array capacity (W); the icon is fully lit when `solar` + `solar_battery` reach this |
 | `battery` / `battery_invert` | | Single signed battery sensor fallback |
 | `inverter_limit` | `11000` | W at which the battery outline is fully red (`battery_max_power` still works) |
 | `fuse_rating` | `100` | Incoming fuse (A); pylon turns yellow/amber/red/purple at 30/60/75/85 % |
@@ -87,5 +89,5 @@ MIT
 
 The house hub is supplied by the grid, the battery and (if configured) solar. The car charger and other `source: grid`
 devices and battery charging come straight off the grid. House load = grid - grid-fed loads - battery charge + solar +
-battery discharge, so `solar` should be your total generation and the battery charge sensor should include any solar
-that charges the battery.
+battery discharge. Set the battery charge sensor to the battery's total charge power; anything `solar_battery` supplies
+is taken off the grid share of that charge.
