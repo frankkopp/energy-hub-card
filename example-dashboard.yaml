@@ -5,6 +5,8 @@ grid: sensor.grid_power                   # + import, - export (set grid_invert:
 battery_charge: sensor.battery_charge_power       # W into the battery
 battery_discharge: sensor.battery_discharge_power # W out of the battery to the house
 battery_soc: sensor.battery_soc                   # %
+solar: sensor.solar_power                 # optional: total solar generation (W)
+solar_max_power: 6000                     # W - icon fully lit at this output
 inverter_limit: 11000                     # W - battery outline fully red at this discharge
 fuse_rating: 100                          # A - pylon colour bands are 30/60/75/85 % of this
 grid_voltage: 230                         # number, or a voltage sensor

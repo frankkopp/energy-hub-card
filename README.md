@@ -7,6 +7,7 @@ running along each wire at a speed that follows the power flowing.
 
 - Pylon for the grid, tall battery graphic (fill follows state of charge, purple shimmer while charging, outline glows
   green to red as discharge approaches the inverter limit)
+- Optional solar panel icon: the sun, rays and panel cells light up in proportion to output, with its own wire to the house
 - Grid-fed loads such as an EV charger sit above the pylon, fed from the grid rather than the battery
 - Up to 19 loads in two rings around the house; outer connectors fork into two curves as the count grows
 - Ring loads auto-hide when idle; each device keeps its colour; glow grows with power
@@ -33,6 +34,8 @@ grid: sensor.grid_power            # + import, - export (grid_invert: true to fl
 battery_charge: sensor.battery_charge_power
 battery_discharge: sensor.battery_discharge_power
 battery_soc: sensor.battery_soc
+solar: sensor.solar_power          # optional: total solar generation (W)
+solar_max_power: 6000              # W - icon fully lit at this output
 inverter_limit: 11000              # W
 fuse_rating: 100                   # A
 devices:
@@ -55,6 +58,8 @@ devices:
 | `grid_voltage` | `230` | Number or voltage sensor |
 | `battery_charge` / `battery_discharge` | | Power into / out of the battery (W) |
 | `battery_soc` | | State of charge (%) |
+| `solar` | | Optional solar generation sensor (W). Adds a solar icon feeding the house |
+| `solar_max_power` | `6000` | W at which the solar icon is fully lit |
 | `battery` / `battery_invert` | | Single signed battery sensor fallback |
 | `inverter_limit` | `11000` | W at which the battery outline is fully red (`battery_max_power` still works) |
 | `fuse_rating` | `100` | Incoming fuse (A); pylon turns yellow/amber/red/purple at 30/60/75/85 % |
@@ -66,9 +71,16 @@ devices:
 | `auto_hold` | `120` | Seconds a ring device stays after going idle |
 | `hide_below` | `5` | W below which a wire is idle |
 | `speed` / `pulse_spacing` | `1` / `26` | Pulse speed multiplier / spacing (px) |
-| `colors` | | `grid`, `battery`, `charge_shimmer`, `battery_fill` |
+| `colors` | | `grid`, `battery`, `solar`, `charge_shimmer`, `battery_fill` |
 
 Devices not marked `source: grid` or `always_show` hide automatically when idle.
 
 ## Licence
 MIT
+
+## How power is shown
+
+The house hub is supplied by the grid, the battery and (if configured) solar. The car charger and other `source: grid`
+devices and battery charging come straight off the grid. House load = grid - grid-fed loads - battery charge + solar +
+battery discharge, so `solar` should be your total generation and the battery charge sensor should include any solar
+that charges the battery.

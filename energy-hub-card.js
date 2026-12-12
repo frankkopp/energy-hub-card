@@ -17,7 +17,7 @@
  * Settings > Dashboards > Resources > /local/energy-hub-card.js (JavaScript module)
  */
 
-const EHC_COLORS = { grid: '#4e8cff', battery: '#2ecc9a', charge: '#ff6b81', charge_shimmer: '#b44cff' };
+const EHC_COLORS = { grid: '#4e8cff', battery: '#2ecc9a', charge: '#ff6b81', charge_shimmer: '#b44cff', solar: '#ffd23a' };
 // pylon colour by incoming current as a fraction of the main fuse rating (`fuse_rating`): blue normally, then the
 // colour of the highest band passed. With the default 100 A fuse these are 30 / 60 / 75 / 85 A.
 const EHC_GRID_BANDS = [
@@ -123,6 +123,58 @@ const ehcColorAt = (mix, f) => {
   return mix[mix.length - 1][1];
 };
 
+// solar panel, 80 x 64 viewBox, drawn like the pylon. `f` (0..1) is the share of the array's maximum output:
+// the sun grows, its rays lengthen and brighten, light beams appear and the cells fill with colour from the sun's corner
+const ehcMixHex = (c1, c2, t) => {
+  const p = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+  const a = p(c1);
+  const b = p(c2);
+  return '#' + a.map((v, i) => Math.round(v + (b[i] - v) * t).toString(16).padStart(2, '0')).join('');
+};
+const ehcSolarSvg = (f, uid, sun) => {
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const on = f > 0.005;
+  const col = on ? ehcMixHex(ehcMixHex(sun, '#000000', 0.2), sun, Math.min(1, f * 1.4)) : '#5f6b7a';
+  const BL = [8, 52], BR = [60, 52], TR = [74, 26], TL = [22, 26];
+  const pt = (u, v) => {
+    const bx = lerp(BL[0], BR[0], u), by = lerp(BL[1], BR[1], u);
+    const tx = lerp(TL[0], TR[0], u), ty = lerp(TL[1], TR[1], u);
+    return [lerp(bx, tx, v), lerp(by, ty, v)].map((n) => +n.toFixed(2));
+  };
+  let cells = '';
+  let grid = '';
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 4; c++) {
+      const q = [pt(c / 4, r / 3), pt((c + 1) / 4, r / 3), pt((c + 1) / 4, (r + 1) / 3), pt(c / 4, (r + 1) / 3)];
+      const order = ((2 - r) * 0.5 + (3 - c) * 0.5) / 2.5; // 0 next to the sun .. 1 furthest away
+      const lv = Math.max(0, Math.min(1, f * 1.6 - order * 0.6));
+      if (lv > 0.01) cells += `<polygon points="${q.map((x) => x.join(',')).join(' ')}" fill="${sun}" fill-opacity="${(lv * 0.85).toFixed(2)}" stroke="none"/>`;
+    }
+  }
+  for (let i = 0; i <= 4; i++) grid += `M${pt(i / 4, 0)} L${pt(i / 4, 1)} `;
+  for (let j = 0; j <= 3; j++) grid += `M${pt(0, j / 3)} L${pt(1, j / 3)} `;
+  const sx = 14, sy = 12, rad = 5 + 3 * f;
+  let rays = '';
+  for (let k = 0; k < 8; k++) {
+    const a = (k * Math.PI) / 4, r1 = rad + 3, r2 = rad + 3 + 1 + 9 * f;
+    rays += `M${(sx + Math.cos(a) * r1).toFixed(1)} ${(sy + Math.sin(a) * r1).toFixed(1)} L${(sx + Math.cos(a) * r2).toFixed(1)} ${(sy + Math.sin(a) * r2).toFixed(1)} `;
+  }
+  const beams = `M${sx + rad + 2} ${sy + rad + 2} L${pt(0.12, 0.92)} M${sx + rad + 6} ${sy + rad} L${pt(0.4, 0.98)} M${sx + rad + 1} ${sy + rad + 6} L${pt(0.02, 0.72)}`;
+  const sc = on ? sun : col;
+  return (
+    `<svg viewBox="0 0 80 64" width="100%" height="100%" fill="none" stroke="${col}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"` +
+    (on ? ` style="filter:drop-shadow(0 0 ${(3 + 9 * f).toFixed(1)}px ${col})"` : '') +
+    `><defs><radialGradient id="ehcsg${uid}"><stop offset="0" stop-color="${sun}" stop-opacity=".9"/><stop offset="1" stop-color="${sun}" stop-opacity="0"/></radialGradient></defs>` +
+    (on ? `<circle cx="${sx}" cy="${sy}" r="${(rad + 9 + 8 * f).toFixed(1)}" fill="url(#ehcsg${uid})" stroke="none" opacity="${(0.25 + 0.6 * f).toFixed(2)}"/>` : '') +
+    `<circle cx="${sx}" cy="${sy}" r="${rad.toFixed(1)}" fill="${on ? sun : 'none'}" fill-opacity="${(0.3 + 0.7 * f).toFixed(2)}" stroke="${sc}"/>` +
+    `<path d="${rays}" stroke="${sc}" stroke-opacity="${on ? (0.35 + 0.65 * f).toFixed(2) : 0.35}" stroke-width="1.6"/>` +
+    (on ? `<path d="${beams}" stroke="${sun}" stroke-width="1" stroke-dasharray="2 3" stroke-opacity="${(f * 0.9).toFixed(2)}"/>` : '') +
+    cells +
+    `<polygon points="${[BL, BR, TR, TL].map((x) => x.join(',')).join(' ')}"/>` +
+    `<path d="${grid}" stroke-width="1"/><path d="M34 52 V61 M22 62 H46"/></svg>`
+  );
+};
+
 // transmission pylon, 80 x 64 viewBox; the wide lower cross-arm sits at y=32 where the grid wire leaves
 const ehcPylonSvg = () => {
   const Lx = (y) => 38 - 0.25 * (y - 6);
@@ -171,6 +223,7 @@ class EnergyHubCard extends HTMLElement {
       inverter_limit: 11000, // W: maximum inverter / battery output; the battery outline is fully red at this discharge
       fuse_rating: 100, // A: incoming main fuse; the pylon changes colour at 30 / 60 / 75 / 85 % of this
       device_glow_max: 2000, // W at which a ring device's glow is at its strongest
+      solar_max_power: 6000, // W: array maximum; the solar icon is fully lit at this output (only used with `solar`)
       grid_voltage: 230, // V (a number, or a voltage sensor): amps are worked out from the grid power unless `grid_current` is set
       ...config,
       colors: { ...EHC_COLORS, ...(config.colors || {}) },
@@ -254,6 +307,11 @@ class EnergyHubCard extends HTMLElement {
           .node.pylon svg .ins{fill:var(--c);stroke:none;transition:fill .6s}
           .node.pylon.on svg{filter:drop-shadow(0 0 5px var(--c))}
           .node.pylon .val{margin-top:3px}
+          .node.solar{border:none;background:transparent;border-radius:0;justify-content:flex-start;cursor:pointer}
+          .node.solar.on{box-shadow:none}
+          .node.solar.idle{opacity:.85}
+          .node.solar svg{display:block;overflow:visible}
+          .node.solar .val{margin-top:3px;font-size:calc(var(--fsz,12.5px)*1.3)}
           .batt{position:absolute;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;cursor:pointer;
                 --bc:#3ddc3a;--gl:6px;--cd:2.4s}
           .batt .nub{box-sizing:border-box;flex:none;width:36%;height:var(--nh,10px);border:3px solid var(--bc);border-bottom:0;
@@ -324,7 +382,7 @@ class EnergyHubCard extends HTMLElement {
     const c = this._c;
     const thr = c.hide_below;
     const list = [];
-    const known = new Set([c.grid, c.battery, c.battery_charge, c.battery_discharge, c.battery_soc].filter(Boolean));
+    const known = new Set([c.grid, c.solar, c.battery, c.battery_charge, c.battery_discharge, c.battery_soc].filter(Boolean));
     const now = Date.now();
     // a ring device stays visible while it is drawing power, and for `auto_hold` seconds afterwards
     const recent = (id) => {
@@ -391,7 +449,7 @@ class EnergyHubCard extends HTMLElement {
 
   // ------------------------------------------------------------- layout
   // Pure geometry, hub at (0,0). Everything scales linearly with `u`.
-  _layout(u, ring, pinned, hasBat) {
+  _layout(u, ring, pinned, hasBat, hasSolar) {
     const D = 76 * u; // ring device diameter
     const r = D / 2;
     const hr = 46 * u; // house hub radius
@@ -455,6 +513,15 @@ class EnergyHubCard extends HTMLElement {
     const xc = Math.min(minLeft - 34 * u - (hasBat ? bw / 2 : pw / 2), -(hr + pw / 2 + 40 * u), xcBat); // left column centre x
     const pins = pinned.map((dev, k) => ({ dev, k, x: xc, y: pTop - gapV - rg - k * (2 * rg + gapV) }));
 
+    // solar sits at the top of the left column, above the grid-fed loads
+    const sw = 80 * u;
+    const sh = 104 * u;
+    let sol = null;
+    if (hasSolar) {
+      const topPin = pins.length ? pTop - pins.length * (2 * rg + gapV) : pTop;
+      sol = { w: sw, h: sh, t: topPin - gapV - sh };
+    }
+
     const boxes = [];
     const addR = (x1, y1, x2, y2) => boxes.push([x1, y1, x2, y2]);
     const add = (x, y, rr) => addR(x - rr, y - rr, x + rr, y + rr);
@@ -462,13 +529,14 @@ class EnergyHubCard extends HTMLElement {
     addR(xc - pw / 2, pTop, xc + pw / 2, pBot);
     if (hasBat) addR(xc - bw / 2, by0, xc + bw / 2, by0 + bh);
     pins.forEach((p) => add(p.x, p.y, rg));
+    if (sol) addR(xc - sw / 2 - 8 * u, sol.t - 10 * u, xc + sw / 2, sol.t + sh);
     items.forEach((it) => add(it.x, it.y, r));
     const minX = Math.min(...boxes.map((b) => b[0]));
     const maxX = Math.max(...boxes.map((b) => b[2]));
     const minY = Math.min(...boxes.map((b) => b[1]));
     const maxY = Math.max(...boxes.map((b) => b[3]));
     return {
-      u, D, r, hr, rg, pw, pTop, pBot, bw, bh, by0, xc, items, pins, trunks, R1, R2, dropped: ring.length - nIn - nOut,
+      u, D, r, hr, rg, pw, pTop, pBot, bw, bh, by0, xc, sol, items, pins, trunks, R1, R2, dropped: ring.length - nIn - nOut,
       needW: maxX - minX + 2 * pad, H: maxY - minY + 2 * pad,
       ox: pad - minX, oy: pad - minY,
     };
@@ -480,9 +548,10 @@ class EnergyHubCard extends HTMLElement {
     const ring = devs.filter((d) => !d.pin);
     const pinned = devs.filter((d) => d.pin).slice(0, 4);
 
-    let L = this._layout(1, ring, pinned, hasBat);
+    const hasSolar = !!c.solar;
+    let L = this._layout(1, ring, pinned, hasBat, hasSolar);
     const u = Math.max(0.55, Math.min(1, W / L.needW));
-    if (u !== 1) L = this._layout(u, ring, pinned, hasBat);
+    if (u !== 1) L = this._layout(u, ring, pinned, hasBat, hasSolar);
     const { D, r, hr, rg, pw, pTop, pBot, bw, bh, by0, xc } = L;
     const sx = L.ox + Math.max(0, (W - L.needW) / 2); // hub x
     const sy = L.oy; // hub y
@@ -529,6 +598,29 @@ class EnergyHubCard extends HTMLElement {
         this._addWire(key, `M${gx} ${sy + pTop} L${gx} ${y1} L${tx} ${y1} L${tx} ${y} L${gx + rg} ${y}`);
       }
     });
+    if (L.sol) {
+      // solar -> house. Straight when that clears the ring; otherwise out to the right of the column, down, and in
+      // through the empty wedge on the left of the ring.
+      const px = gx + L.sol.w / 2;
+      const py = sy + L.sol.t + 40 * u;
+      const dx = sx - px, dy = sy - py, dl = Math.hypot(dx, dy);
+      const qx = sx - (dx / dl) * hr, qy = sy - (dy / dl) * hr;
+      const seg2 = (qx - px) ** 2 + (qy - py) ** 2;
+      const clear = L.items.every((it) => {
+        const cx = sx + it.x, cy = sy + it.y;
+        const t = Math.max(0, Math.min(1, ((cx - px) * (qx - px) + (cy - py) * (qy - py)) / seg2));
+        return Math.hypot(px + (qx - px) * t - cx, py + (qy - py) * t - cy) > r + 12 * u;
+      });
+      if (clear) {
+        this._addWire('sol', `M${px} ${py} L${qx} ${qy}`);
+      } else {
+        const a = ((180 + 38) * Math.PI) / 180;
+        const Rg = L.R1 + r + 26 * u;
+        const g0x = sx + Math.cos(a) * Rg;
+        const xb = Math.max(gx + rg + 30 * u, g0x); // clear of the grid-fed loads' trunk, then straight down to the wedge
+        this._addWire('sol', `M${px} ${py} L${xb} ${py} L${xb} ${sy + Math.sin(a) * Rg} L${g0x} ${sy + Math.sin(a) * Rg} L${sx + Math.cos(a) * hr} ${sy + Math.sin(a) * hr}`);
+      }
+    }
     L.trunks.forEach((t) => {
       this._addWire(t.key, `M${sx + t.ux * hr} ${sy + t.uy * hr} L${sx + t.ux * t.Rs} ${sy + t.uy * t.Rs}`);
     });
@@ -559,6 +651,11 @@ class EnergyHubCard extends HTMLElement {
     });
     if (hasBat) {
       this._addBattery(gx - bw / 2, sy + by0, bw, bh, { entity: c.battery_soc || c.battery_discharge || c.battery });
+    }
+    if (L.sol) {
+      this._addNode('sol', gx, sy + L.sol.t + L.sol.h / 2, L.sol.w, {
+        solar: true, box: { l: gx - L.sol.w / 2, t: sy + L.sol.t, w: L.sol.w, h: L.sol.h }, color: col.solar, entity: c.solar,
+      });
     }
     L.pins.forEach((p) => {
       this._addNode('d:' + p.dev.entity, gx, sy + p.y, rg * 2, {
@@ -611,12 +708,17 @@ class EnergyHubCard extends HTMLElement {
   _addNode(key, x, y, size, o) {
     const box = o.box || { l: x - size / 2, t: y - size / 2, w: size, h: size };
     const el = document.createElement('div');
-    el.className = 'node idle' + (o.home ? ' home' : '') + (o.pylon ? ' pylon' : '');
+    el.className = 'node idle' + (o.home ? ' home' : '') + (o.pylon ? ' pylon' : '') + (o.solar ? ' solar' : '');
     el.style.cssText = `left:${box.l}px;top:${box.t}px;width:${box.w}px;height:${box.h}px;--c:${o.color}`;
     el.innerHTML =
       '<div class="top"></div><ha-icon></ha-icon><div class="val"></div><div class="val2"></div><div class="sub"></div><div class="nm"></div>';
     let icon = el.querySelector('ha-icon');
-    if (o.pylon) {
+    if (o.solar) {
+      const box = document.createElement('div');
+      box.style.cssText = `width:100%;height:${64 * this._layoutInfo.u}px;flex:none`;
+      icon.replaceWith(box);
+      icon = box;
+    } else if (o.pylon) {
       const holder = document.createElement('div');
       holder.innerHTML = ehcPylonSvg();
       const svg = holder.firstElementChild;
@@ -712,24 +814,28 @@ class EnergyHubCard extends HTMLElement {
     }
     const soc = c.battery_soc ? parseFloat(h.states[c.battery_soc]?.state) : NaN;
 
+    const S = c.solar ? Math.max(0, ehcWatts(h, c.solar) || 0) : 0;
     const ws = devs.map((d) => Math.max(0, ehcWatts(h, d.entity) || 0));
     const pinned = devs.reduce((a, d, i) => a + (d.pin ? ws[i] : 0), 0);
 
     // grid power is split: pinned loads and battery charging come straight off the grid;
     // whatever is left feeds the house hub (negative = exporting through the hub)
     const toHub = G - pinned - chg;
-    const hubLoad = Math.max(0, toHub + dis);
+    const hubLoad = Math.max(0, toHub + S + dis); // solar feeds the house directly
+
 
     const sup = [
       [Math.max(0, toHub), col.grid],
       [dis, col.battery],
+      [S, col.solar],
     ].filter((s) => s[0] > 0);
     const supTot = sup.reduce((a, s) => a + s[0], 0);
     const mix = supTot > 0 ? sup.map((s) => [s[0] / supTot, s[1]]) : [[1, col.grid]];
-    const hubColor = dis > Math.max(0, toHub) ? col.battery : col.grid;
+    const hubColor = [[Math.max(0, toHub), col.grid], [dis, col.battery], [S, col.solar]].reduce((a, b) => (b[0] > a[0] ? b : a))[1];
 
     // ---- wires
-    this._flow('grid', toHub, toHub >= 0 ? [[1, col.grid]] : [[1, col.battery]]);
+    this._flow('grid', toHub, toHub >= 0 ? [[1, col.grid]] : [[1, S > 0 ? col.solar : col.battery]]);
+    if (c.solar) this._flow('sol', S, [[1, col.solar]]);
     this._flow('bat', dis, [[1, col.battery]]);
     this._flow('gb', chg, [[1, col.grid]]);
     devs.forEach((d, i) => this._flow('d:' + d.entity, ws[i], d.pin ? [[1, col.grid]] : mix));
@@ -757,6 +863,17 @@ class EnergyHubCard extends HTMLElement {
     }
 
     // ---- nodes
+    const sn = this._nodes.get('sol');
+    if (sn) {
+      const smax = c.solar_max_power > 0 ? c.solar_max_power : 6000;
+      const q = S >= thr ? Math.max(1, Math.round(Math.min(1, S / smax) * 50)) : 0; // redraw only on visible change
+      if (sn.q !== q) {
+        sn.q = q;
+        this._uid = this._uid || Math.random().toString(36).slice(2, 7);
+        sn.icon.innerHTML = ehcSolarSvg(q / 50, this._uid, col.solar);
+      }
+      this._node('sol', { val: ehcFmt(S), valColor: S >= thr ? col.solar : '', sub: 'Solar', active: S >= thr });
+    }
     this._node('home', { val: ehcFmt(hubLoad), sub: 'House', active: true, color: hubColor });
     this._node('grid', {
       val: (G >= thr ? '→ ' : G <= -thr ? '← ' : '') + ehcFmt(G),
