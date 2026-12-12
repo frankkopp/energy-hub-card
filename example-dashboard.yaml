@@ -1,0 +1,24 @@
+# Paste into a dashboard card (Edit > Add card > Manual) or into your dashboard YAML.
+type: custom:energy-hub-card
+title: House Consumption
+grid: sensor.grid_power                   # + import, - export (set grid_invert: true to flip)
+battery_charge: sensor.battery_charge_power       # W into the battery
+battery_discharge: sensor.battery_discharge_power # W out of the battery to the house
+battery_soc: sensor.battery_soc                   # %
+inverter_limit: 11000                     # W - battery outline fully red at this discharge
+fuse_rating: 100                          # A - pylon colour bands are 30/60/75/85 % of this
+grid_voltage: 230                         # number, or a voltage sensor
+device_glow_max: 2000                     # W - ring device glow is strongest here
+devices:
+  - entity: sensor.car_charger_power
+    source: grid                          # fed from the grid, shown above the pylon, never hides
+    name: Car Charger
+    icon: mdi:car
+  - sensor.fridge_power                   # hides itself when idle
+  - sensor.washing_machine_power
+  - entity: sensor.heat_pump_power
+    name: Heat Pump
+    always_show: true                     # never auto-hides
+    color: '#ff8a65'                      # optional fixed colour
+# auto_discover: true                     # also show other power sensors that are drawing power
+# exclude: [battery, inverter, grid]

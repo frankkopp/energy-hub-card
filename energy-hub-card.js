@@ -1,0 +1,884 @@
+/*
+ * energy-hub-card
+ * Hub-and-spoke energy flow card. The house sits in the middle of a ring of
+ * loads (with a second, outer ring when there are too many for one). Pulses
+ * travel along each wire at a speed that scales with the power flowing.
+ *
+ *   Left column:  grid-fed loads such as the EV charger (top) - Grid (middle) -
+ *                 House battery (below). Battery and those loads are fed by the grid.
+ *   The grid is drawn as a pylon and the battery as a tall battery graphic: the fill height and colour follow the
+ *   state of charge (green -> yellow -> amber -> orange -> red), the outline glows green -> red as the battery
+ *   discharges towards its maximum output, and a charging animation plays while it charges.
+ *   Names sit inside the circles; only grid-fed loads such as the car charger show an icon.
+ *   House hub:    fed by the grid and/or the battery.
+ *   Ring:         every other load, fed from the house hub.
+ *
+ * Install: copy to /config/www/energy-hub-card.js
+ * Settings > Dashboards > Resources > /local/energy-hub-card.js (JavaScript module)
+ */
+
+const EHC_COLORS = { grid: '#4e8cff', battery: '#2ecc9a', charge: '#ff6b81', charge_shimmer: '#b44cff' };
+// pylon colour by incoming current as a fraction of the main fuse rating (`fuse_rating`): blue normally, then the
+// colour of the highest band passed. With the default 100 A fuse these are 30 / 60 / 75 / 85 A.
+const EHC_GRID_BANDS = [
+  [0.85, '#b45fe0'], // purple
+  [0.75, '#ff2a2a'], // red
+  [0.6, '#ffaa00'], // amber
+  [0.3, '#ffdd00'], // yellow
+];
+
+// battery fill colour by state of charge: blended smoothly between these points (100 % at the top, red at 10 % and below)
+const EHC_FILL_STOPS = [
+  [100, '#00bb44'], // rich green
+  [75, '#aaee00'], // yellow-green
+  [55, '#ffdd00'], // yellow
+  [40, '#ffaa00'], // amber
+  [25, '#ff6600'], // orange
+  [10, '#ff0000'], // pure red (10 % down to 0 %)
+];
+const EHC_PALETTE = ['#e86bbd', '#c9d046', '#b45fe0', '#35c0b3', '#ff8a65', '#7fb4ff', '#a5d6a7', '#ffd54f', '#e57373', '#4fc3f7', '#aed581', '#ba68c8'];
+const SVGNS = 'http://www.w3.org/2000/svg';
+
+const ehcWatts = (hass, id) => {
+  const s = id && hass.states[id];
+  if (!s) return null;
+  const v = parseFloat(s.state);
+  if (isNaN(v)) return null;
+  const u = (s.attributes.unit_of_measurement || '').toLowerCase();
+  if (u === 'kw') return v * 1000;
+  if (u === 'mw') return v * 1e6;
+  return v;
+};
+
+// "Fridge Power" -> "Fridge" (only applied to names taken from the entity, never to a `name:` you set)
+const ehcCleanName = (n) => {
+  if (!n) return n;
+  const t = n.replace(/[\s_:-]*\bpower\b\s*$/i, '').trim();
+  return t || n;
+};
+
+// names of two or more words go over two lines, split as evenly as possible ("Garage booster" -> "Garage / booster").
+// With maxLines 3, a long 3+ word name may use a third line rather than shrink to unreadable text.
+const ehcSplitLabel = (n, maxLines = 2) => {
+  const w = String(n).trim().split(/\s+/);
+  if (w.length < 2) return w.join(' ');
+  const best = (k) => {
+    let bestMax = Infinity;
+    let bestLines = null;
+    const rec = (start, left, acc) => {
+      if (left === 1) {
+        const lines = [...acc, w.slice(start).join(' ')];
+        const m = Math.max(...lines.map((l) => l.length));
+        if (m < bestMax) { bestMax = m; bestLines = lines; }
+        return;
+      }
+      for (let i = start + 1; i <= w.length - left + 1; i++) rec(i, left - 1, [...acc, w.slice(start, i).join(' ')]);
+    };
+    rec(0, k, []);
+    return { lines: bestLines, max: bestMax };
+  };
+  let r = best(2);
+  if (maxLines > 2 && w.length >= 3 && r.max > 11) r = best(Math.min(maxLines, w.length));
+  return r.lines.join('\n');
+};
+
+const ehcFmt = (w) => (Math.abs(w) >= 1000 ? (Math.abs(w) / 1000).toFixed(1) + ' kW' : Math.round(Math.abs(w)) + ' W');
+
+const ehcBatteryIcon = (soc, charging) => {
+  if (isNaN(soc)) return charging ? 'mdi:battery-charging' : 'mdi:battery';
+  const n = Math.round(soc / 10) * 10;
+  if (n <= 0) return charging ? 'mdi:battery-charging-outline' : 'mdi:battery-outline';
+  if (n >= 100) return charging ? 'mdi:battery-charging-100' : 'mdi:battery';
+  return `mdi:battery${charging ? '-charging' : ''}-${n}`;
+};
+
+const ehcRgba = (hex, a) => 'rgba(' + [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(',') + ',' + a + ')';
+const ehcTint = (hex, t) => '#' + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) + (255 - parseInt(hex.slice(i, i + 2), 16)) * t).toString(16).padStart(2, '0')).join('');
+const ehcHex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const ehcFillColor = (soc) => {
+  const st = EHC_FILL_STOPS;
+  if (isNaN(soc)) return st[0][1];
+  if (soc >= st[0][0]) return st[0][1];
+  const last = st[st.length - 1];
+  if (soc <= last[0]) return last[1];
+  for (let i = 0; i < st.length - 1; i++) {
+    const [hiP, hiC] = st[i];
+    const [loP, loC] = st[i + 1];
+    if (soc <= hiP && soc >= loP) {
+      const t = (soc - loP) / (hiP - loP);
+      const a = ehcHex(loC);
+      const b = ehcHex(hiC);
+      return 'rgb(' + a.map((v, k) => Math.round(v + (b[k] - v) * t)).join(',') + ')';
+    }
+  }
+  return last[1];
+};
+
+const ehcColorAt = (mix, f) => {
+  let acc = 0;
+  for (const [frac, color] of mix) {
+    acc += frac;
+    if (f <= acc) return color;
+  }
+  return mix[mix.length - 1][1];
+};
+
+// transmission pylon, 80 x 64 viewBox; the wide lower cross-arm sits at y=32 where the grid wire leaves
+const ehcPylonSvg = () => {
+  const Lx = (y) => 38 - 0.25 * (y - 6);
+  const Rx = (y) => 80 - Lx(y);
+  const ys = [6, 18, 32, 46, 62];
+  let d = `M${Lx(6)} 6 L${Lx(62)} 62 M${Rx(6)} 6 L${Rx(62)} 62 M40 1 V6`;
+  ys.slice(1).forEach((y) => (d += ` M${Lx(y)} ${y} H${Rx(y)}`));
+  for (let i = 0; i < ys.length - 1; i++) {
+    d += ` M${Lx(ys[i])} ${ys[i]} L${Rx(ys[i + 1])} ${ys[i + 1]} M${Rx(ys[i])} ${ys[i]} L${Lx(ys[i + 1])} ${ys[i + 1]}`;
+  }
+  d += ' M24 14 H56 M4 32 H76'; // cross-arms
+  d += ` M24 14 L${Lx(20)} 20 M56 14 L${Rx(20)} 20 M4 32 L${Lx(23)} 23 M76 32 L${Rx(23)} 23`; // arm braces
+  d += ' M24 14 V20 M56 14 V20 M4 32 V39 M76 32 V39'; // insulators
+  return `<svg viewBox="0 0 80 64" xmlns="${SVGNS}"><path d="${d}"/>
+    <g class="ins"><circle cx="24" cy="21" r="1.6"/><circle cx="56" cy="21" r="1.6"/><circle cx="4" cy="40" r="1.6"/><circle cx="76" cy="40" r="1.6"/></g></svg>`;
+};
+
+class EnergyHubCard extends HTMLElement {
+  constructor() {
+    super();
+    this._sticky = new Map();
+    this._colIdx = new Map();
+    this._wires = new Map();
+    this._nodes = new Map();
+    this._tickBound = this._tick.bind(this);
+    this._key = '';
+    // shadow DOM keeps the card's CSS isolated from theme / other-card styles (e.g. a global `.val` rule)
+    this._root = this.attachShadow({ mode: 'open' });
+  }
+
+  setConfig(config) {
+    if (!config.grid) throw new Error('`grid` entity is required');
+    if (config.battery_max_power != null && config.inverter_limit == null) config = { ...config, inverter_limit: config.battery_max_power }; // old name
+    this._c = {
+      title: '',
+      hide_below: 5, // W: below this a wire counts as idle
+      grid_invert: false, // true if your grid sensor is + for export
+      battery_invert: false, // only used with the single signed `battery` fallback sensor
+      devices: [],
+      auto_discover: false,
+      auto_hold: 120, // seconds a ring device stays visible after it stops drawing
+      exclude: [],
+      max_auto: 6,
+      speed: 1, // pulse speed multiplier
+      pulse_spacing: 26, // px between pulses
+      inverter_limit: 11000, // W: maximum inverter / battery output; the battery outline is fully red at this discharge
+      fuse_rating: 100, // A: incoming main fuse; the pylon changes colour at 30 / 60 / 75 / 85 % of this
+      device_glow_max: 2000, // W at which a ring device's glow is at its strongest
+      grid_voltage: 230, // V (a number, or a voltage sensor): amps are worked out from the grid power unless `grid_current` is set
+      ...config,
+      colors: { ...EHC_COLORS, ...(config.colors || {}) },
+    };
+    this._key = '';
+    if (this._stage) {
+      const t = this._root.querySelector('.title');
+      t.textContent = this._c.title || '';
+      t.style.display = this._c.title ? '' : 'none';
+      if (this._battEl) {
+        this._battEl.remove();
+        this._battEl = null;
+      }
+      this._update();
+    }
+  }
+
+  getCardSize() {
+    return 9;
+  }
+
+  static getStubConfig() {
+    return {
+      grid: 'sensor.grid_power',
+      battery_charge: 'sensor.battery_charge_power',
+      battery_discharge: 'sensor.battery_discharge_power',
+      battery_soc: 'sensor.battery_soc',
+      devices: [{ entity: 'sensor.ev_charger_power', name: 'Car Charger', source: 'grid' }],
+    };
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._stage) this._init();
+    this._update();
+  }
+
+  connectedCallback() {
+    if (this._stage) {
+      this._ro.observe(this._stage);
+      this._start();
+    }
+  }
+
+  disconnectedCallback() {
+    if (this._ro) this._ro.disconnect();
+    cancelAnimationFrame(this._raf);
+    this._raf = 0;
+    this._last = 0;
+  }
+
+  // ---------------------------------------------------------------- DOM
+  _init() {
+    this._root.innerHTML = `
+      <ha-card>
+        <style>
+          :host{display:block}
+          .wrap{padding:8px 10px 10px}
+          .title{font-size:1.1em;font-weight:500;padding:6px 6px 0}
+          .stage{position:relative;width:100%}
+          .stage > svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+          .node{position:absolute;box-sizing:border-box;border-radius:50%;border:3px solid var(--c);
+                display:flex;flex-direction:column;align-items:center;justify-content:center;
+                background:var(--ha-card-background,var(--card-background-color,#1c1c1c));
+                cursor:pointer;text-align:center;line-height:1.15;
+                transition:border-color .5s,box-shadow .5s,opacity .5s}
+          .node.home{border-width:4px;cursor:default}
+          .node.idle{opacity:.5}
+          .node.on{box-shadow:0 0 var(--ng,14px) var(--ngs,-2px) var(--c)}
+          .node ha-icon{--mdc-icon-size:var(--isz,22px);display:flex;color:var(--primary-text-color)}
+          .node .val,.node .val2{font-size:var(--fsz,12.5px);font-weight:600;color:var(--primary-text-color);white-space:nowrap}
+          .node .sub,.node .top{font-size:calc(var(--fsz,12.5px) - 2px);color:var(--secondary-text-color);white-space:nowrap}
+          .node .nm{color:var(--secondary-text-color);font-size:var(--nsz,10px);line-height:1.1;text-align:center;
+                    white-space:pre-line;overflow-wrap:anywhere;display:-webkit-box;
+                    -webkit-box-orient:vertical;-webkit-line-clamp:var(--nl,2);overflow:hidden}
+          .node .nm:empty{display:none}
+          .node.pylon{border:none;background:transparent;border-radius:0;justify-content:flex-start;cursor:pointer}
+          .node.pylon.on{box-shadow:none}
+          .node.pylon svg{display:block;overflow:visible;fill:none;stroke:var(--c);stroke-width:2;stroke-linecap:round;
+                          stroke-linejoin:round;transition:filter .5s,stroke .6s}
+          .node.pylon svg .ins{fill:var(--c);stroke:none;transition:fill .6s}
+          .node.pylon.on svg{filter:drop-shadow(0 0 5px var(--c))}
+          .node.pylon .val{margin-top:3px}
+          .batt{position:absolute;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;cursor:pointer;
+                --bc:#3ddc3a;--gl:6px;--cd:2.4s}
+          .batt .nub{box-sizing:border-box;flex:none;width:36%;height:var(--nh,10px);border:3px solid var(--bc);border-bottom:0;
+                     border-radius:5px 5px 0 0;margin-bottom:-3px;position:relative;z-index:1;
+                     background:var(--ha-card-background,var(--card-background-color,#1c1c1c));
+                     box-shadow:0 0 var(--gl) var(--bc);transition:border-color .6s,box-shadow .6s}
+          .batt .body{box-sizing:border-box;position:relative;flex:1;width:100%;border:3px solid var(--bc);border-radius:12px;
+                      background:var(--ha-card-background,var(--card-background-color,#1c1c1c));
+                      box-shadow:0 0 var(--gl) var(--bc),inset 0 0 calc(var(--gl) * .5) -2px var(--bc);
+                      transition:border-color .6s,box-shadow .6s}
+          .batt .fillwrap{position:absolute;inset:4px;border-radius:7px;overflow:hidden}
+          .batt .fill{position:absolute;left:0;right:0;bottom:0;height:0;background:var(--fc,#00bb44);transition:height 1s,background-color .8s;overflow:hidden}
+          .batt .sheen{position:absolute;left:0;right:0;bottom:0;height:100%;opacity:0;transform:translateY(100%);
+                       background:linear-gradient(to top,var(--sh0,rgba(180,76,255,0)),var(--shc,rgba(180,76,255,.8)) 50%,var(--sh0,rgba(180,76,255,0)))}
+          .batt .sheen.b{background:linear-gradient(to top,var(--sh0,rgba(230,190,255,0)) 22%,var(--shc2,rgba(230,190,255,.55)) 40%,var(--sh0,rgba(230,190,255,0)) 58%)}
+          .batt.charging .sheen{opacity:1;animation:ehc-rise var(--cd) linear infinite}
+          .batt.charging .sheen.b{animation-duration:calc(var(--cd) * 1.6);animation-delay:calc(var(--cd) * -.7)}
+          .batt .bolt{position:absolute;left:50%;top:13%;width:calc(var(--fsz,12.5px) * 2.3);height:auto;fill:#fff;
+                      opacity:0;transform:translateX(-50%);filter:drop-shadow(0 0 3px rgba(0,0,0,.55))}
+          .batt.charging .bolt{opacity:1;animation:ehc-pulse 1.1s ease-in-out infinite}
+          .batt .txt{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+                     gap:2px;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.7),0 0 2px rgba(0,0,0,.45);pointer-events:none;padding-top:6%}
+          .batt .pct{font-size:calc(var(--fsz,12.5px) * 2.7);font-weight:700;line-height:1;white-space:nowrap}
+          .batt .kw{font-size:calc(var(--fsz,12.5px) * 1.45);font-weight:700;line-height:1.1;white-space:nowrap}
+          .stage.nofx .node,.stage.nofx .node *,.stage.nofx .batt,.stage.nofx .batt *{transition:none!important}
+          @keyframes ehc-rise{from{transform:translateY(100%)}to{transform:translateY(-100%)}}
+          @keyframes ehc-pulse{0%,100%{opacity:.5;transform:translateX(-50%) scale(.92)}50%{opacity:1;transform:translateX(-50%) scale(1.05)}}
+          @media (prefers-reduced-motion:reduce){.batt.charging .sheen,.batt.charging .bolt{animation:none}}
+          .w{transition:stroke .5s,opacity .5s}
+        </style>
+        <div class="wrap">
+          <div class="title"></div>
+          <div class="stage"><svg xmlns="${SVGNS}"><g class="gw"></g><g class="gd"></g></svg></div>
+        </div>
+      </ha-card>`;
+    this._stage = this._root.querySelector('.stage');
+    this._svg = this._root.querySelector('svg');
+    this._gw = this._root.querySelector('.gw');
+    this._gd = this._root.querySelector('.gd');
+    const t = this._root.querySelector('.title');
+    t.textContent = this._c.title || '';
+    t.style.display = this._c.title ? '' : 'none';
+    this._ro = new ResizeObserver(() => {
+      if (this._roRaf) return;
+      this._roRaf = requestAnimationFrame(() => {
+        this._roRaf = 0;
+        this._update();
+      });
+    });
+    this._ro.observe(this._stage);
+    this._start();
+  }
+
+  _start() {
+    if (!this._raf) {
+      this._last = 0;
+      this._raf = requestAnimationFrame(this._tickBound);
+    }
+  }
+
+  // ------------------------------------------------------------ devices
+  _hasBattery() {
+    const c = this._c;
+    return !!(c.battery_charge || c.battery_discharge || c.battery);
+  }
+
+  _collectDevices(h) {
+    const c = this._c;
+    const thr = c.hide_below;
+    const list = [];
+    const known = new Set([c.grid, c.battery, c.battery_charge, c.battery_discharge, c.battery_soc].filter(Boolean));
+    const now = Date.now();
+    // a ring device stays visible while it is drawing power, and for `auto_hold` seconds afterwards
+    const recent = (id) => {
+      const w = ehcWatts(h, id);
+      if (w !== null && w >= thr) this._sticky.set(id, now);
+      const seen = this._sticky.get(id);
+      return !!seen && now - seen < c.auto_hold * 1000;
+    };
+    (c.devices || []).forEach((d) => {
+      d = typeof d === 'string' ? { entity: d } : d;
+      known.add(d.entity);
+      // grid-fed loads (the car) and `always_show` devices never hide; everything else auto-hides when idle
+      if (d.source === 'grid' || d.always_show || recent(d.entity)) list.push({ ...d });
+    });
+    if (c.auto_discover) {
+      const ex = (c.exclude || []).map((s) => s.toLowerCase());
+      const found = [];
+      for (const [id, st] of Object.entries(h.states)) {
+        if (!id.startsWith('sensor.') || known.has(id)) continue;
+        if (st.attributes.device_class !== 'power') continue;
+        const fn = (st.attributes.friendly_name || '').toLowerCase();
+        if (ex.some((x) => id.toLowerCase().includes(x) || fn.includes(x))) continue;
+        if (recent(id)) found.push(id);
+      }
+      found.sort();
+      found.slice(0, c.max_auto).forEach((id) => list.push({ entity: id }));
+    }
+    // each entity keeps its colour for the life of the card: configured devices take their position in the config,
+    // discovered ones the next free slot the first time they appear, so others appearing/hiding never recolours them
+    if (!this._colIdx) this._colIdx = new Map();
+    (c.devices || []).forEach((d, i) => {
+      const id = typeof d === 'string' ? d : d.entity;
+      if (!this._colIdx.has(id)) this._colIdx.set(id, i);
+    });
+    let nxt = Math.max(-1, ...this._colIdx.values()) + 1;
+    list.forEach((d) => {
+      if (!this._colIdx.has(d.entity)) this._colIdx.set(d.entity, nxt++);
+    });
+    return list.map((d) => {
+      const st = h.states[d.entity];
+      return {
+        entity: d.entity,
+        name: d.name || ehcCleanName(st?.attributes.friendly_name) || d.entity,
+        icon: d.icon || st?.attributes.icon || 'mdi:flash',
+        color: d.color || EHC_PALETTE[this._colIdx.get(d.entity) % EHC_PALETTE.length],
+        pin: d.source === 'grid',
+      };
+    });
+  }
+
+  // ------------------------------------------------------------- update
+  _update() {
+    const h = this._hass;
+    if (!h || !this._stage || !this._c) return;
+    const devs = this._collectDevices(h);
+    const W = Math.max(240, this._stage.clientWidth || 360);
+    const key = [Math.round(W / 8), this._hasBattery(), devs.map((d) => d.entity + (d.pin ? '*' : '')).join(',')].join('|');
+    if (key !== this._key) {
+      this._key = key;
+      this._build(W, devs);
+    }
+    this._apply(h, devs);
+  }
+
+  // ------------------------------------------------------------- layout
+  // Pure geometry, hub at (0,0). Everything scales linearly with `u`.
+  _layout(u, ring, pinned, hasBat) {
+    const D = 76 * u; // ring device diameter
+    const r = D / 2;
+    const hr = 46 * u; // house hub radius
+    const rg = 42 * u; // grid and grid-fed loads (car charger)
+    const pw = 80 * u; // pylon width
+    const pTop = -32 * u; // pylon box top and bottom, relative to the grid wire row (the hub's y)
+    const pBot = 64 * u;
+    const bw = 112 * u; // battery width
+    const bh = 184 * u; // battery height: twice the old 92 px circle
+    const gapV = 34 * u;
+    const pad = 10 * u;
+    const EX = 45; // half-angle (deg) of the empty wedge on the left, kept clear for the grid/battery wires
+    const span = 360 - 2 * EX;
+    const R1 = 1.85 * D;
+    const R2 = R1 + D + 40 * u;
+    const sigMin = (2 * Math.asin(Math.min(1, (D + 10 * u) / (2 * R1))) * 180) / Math.PI;
+    const cap = Math.max(1, Math.floor(span / sigMin));
+    const nIn = Math.min(ring.length, cap);
+    const nOut = Math.min(ring.length - nIn, 2 * Math.max(0, nIn - 1)); // up to two outer nodes per gap
+    const sig = nIn ? span / nIn : span;
+    const rad = (d) => (d * Math.PI) / 180;
+
+    const items = [];
+    const mk = (dev, theta, R) => {
+      const t = rad(theta);
+      items.push({ dev, R, ux: Math.cos(t), uy: Math.sin(t), x: R * Math.cos(t), y: R * Math.sin(t) });
+    };
+    for (let i = 0; i < nIn; i++) mk(ring[i], 180 + EX + (i + 0.5) * sig, R1);
+    // outer ring: one connector per gap between inner nodes. With few outer nodes each gap
+    // carries one straight spoke; beyond that, spokes switch to a trunk that forks into two curves.
+    const G = Math.max(0, nIn - 1);
+    const trunks = [];
+    if (nOut > 0 && G > 0) {
+      const counts = new Array(G).fill(nOut > G ? 1 : 0);
+      const extra = nOut > G ? nOut - G : nOut;
+      for (let j = 0; j < extra; j++) counts[Math.floor(((j + 0.5) * G) / extra)] += 1;
+      const Rs = R1 + r + 8 * u; // split radius, just clear of the inner ring
+      const dl = sig / 4;
+      let k = nIn;
+      for (let g = 0; g < G; g++) {
+        const a = 180 + EX + (g + 1) * sig;
+        if (counts[g] === 1) {
+          mk(ring[k++], a, R2);
+        } else if (counts[g] === 2) {
+          const t = rad(a);
+          const tr = { key: 'tr:' + g, ux: Math.cos(t), uy: Math.sin(t), Rs, entities: [] };
+          for (const sgn of [-1, 1]) {
+            mk(ring[k], a + sgn * dl, R2);
+            items[items.length - 1].fork = tr;
+            tr.entities.push(ring[k].entity);
+            k++;
+          }
+          trunks.push(tr);
+        }
+      }
+    }
+
+    const by0 = hasBat ? pBot + gapV : 0; // battery top, relative to the grid wire row
+    const minLeft = items.length ? Math.min(...items.map((it) => it.x - r)) : -(hr + 10 * u);
+    const xcBat = hasBat ? -((by0 + 14 * u) / Math.tan((38 * Math.PI) / 180) + bw / 2) : 0; // keeps the battery wire shallow
+    const xc = Math.min(minLeft - 34 * u - (hasBat ? bw / 2 : pw / 2), -(hr + pw / 2 + 40 * u), xcBat); // left column centre x
+    const pins = pinned.map((dev, k) => ({ dev, k, x: xc, y: pTop - gapV - rg - k * (2 * rg + gapV) }));
+
+    const boxes = [];
+    const addR = (x1, y1, x2, y2) => boxes.push([x1, y1, x2, y2]);
+    const add = (x, y, rr) => addR(x - rr, y - rr, x + rr, y + rr);
+    add(0, 0, hr);
+    addR(xc - pw / 2, pTop, xc + pw / 2, pBot);
+    if (hasBat) addR(xc - bw / 2, by0, xc + bw / 2, by0 + bh);
+    pins.forEach((p) => add(p.x, p.y, rg));
+    items.forEach((it) => add(it.x, it.y, r));
+    const minX = Math.min(...boxes.map((b) => b[0]));
+    const maxX = Math.max(...boxes.map((b) => b[2]));
+    const minY = Math.min(...boxes.map((b) => b[1]));
+    const maxY = Math.max(...boxes.map((b) => b[3]));
+    return {
+      u, D, r, hr, rg, pw, pTop, pBot, bw, bh, by0, xc, items, pins, trunks, R1, R2, dropped: ring.length - nIn - nOut,
+      needW: maxX - minX + 2 * pad, H: maxY - minY + 2 * pad,
+      ox: pad - minX, oy: pad - minY,
+    };
+  }
+
+  _build(W, devs) {
+    const c = this._c;
+    const hasBat = this._hasBattery();
+    const ring = devs.filter((d) => !d.pin);
+    const pinned = devs.filter((d) => d.pin).slice(0, 4);
+
+    let L = this._layout(1, ring, pinned, hasBat);
+    const u = Math.max(0.55, Math.min(1, W / L.needW));
+    if (u !== 1) L = this._layout(u, ring, pinned, hasBat);
+    const { D, r, hr, rg, pw, pTop, pBot, bw, bh, by0, xc } = L;
+    const sx = L.ox + Math.max(0, (W - L.needW) / 2); // hub x
+    const sy = L.oy; // hub y
+    const gx = sx + xc;
+
+    this._gw.textContent = '';
+    this._gd.textContent = '';
+    this._stage.querySelectorAll('.node').forEach((n) => n.remove());
+    // the battery element is kept across rebuilds (it is only repositioned), so its fill never resets or flashes
+    if (!hasBat && this._battEl) {
+      this._battEl.remove();
+      this._battEl = null;
+    }
+    this._wires.clear();
+    this._nodes.clear();
+    this._layoutInfo = L;
+
+    this._stage.style.height = Math.ceil(L.H) + 'px';
+    this._svg.setAttribute('viewBox', `0 0 ${W} ${Math.ceil(L.H)}`);
+    this._svg.setAttribute('preserveAspectRatio', 'none');
+    this._stage.style.setProperty('--fsz', Math.max(8.5, 12.5 * u).toFixed(1) + 'px');
+    this._stage.style.setProperty('--isz', Math.max(14, 22 * u).toFixed(1) + 'px');
+
+    const col = c.colors;
+
+    // ---- wires (path is drawn source -> sink; the sign of the flow picks the direction)
+    this._addWire('grid', `M${gx + pw / 2} ${sy} L${sx - hr} ${sy}`);
+    if (hasBat) {
+      const bx = gx + bw / 2; // battery right edge: the wire to the house leaves from here, angled up towards the hub
+      const dx = sx - bx;
+      const ay = Math.min(by0 + bh - 14 * u, Math.max(by0 + 14 * u, dx * Math.tan((34 * Math.PI) / 180)));
+      const dist = Math.hypot(dx, ay);
+      this._addWire('bat', `M${bx} ${sy + ay} L${sx - (dx / dist) * hr} ${sy + (ay / dist) * hr}`); // battery -> house
+      this._addWire('gb', `M${gx} ${sy + pBot} L${gx} ${sy + by0}`); // grid -> battery
+    }
+    L.pins.forEach((p) => {
+      const y = sy + p.y; // above the grid
+      const key = 'd:' + p.dev.entity;
+      if (p.k === 0) {
+        this._addWire(key, `M${gx} ${sy + pTop} L${gx} ${y + rg}`);
+      } else {
+        const tx = gx + rg + 12 * u; // shared trunk running up the right of the column
+        const y1 = sy + pTop - 12 * u;
+        this._addWire(key, `M${gx} ${sy + pTop} L${gx} ${y1} L${tx} ${y1} L${tx} ${y} L${gx + rg} ${y}`);
+      }
+    });
+    L.trunks.forEach((t) => {
+      this._addWire(t.key, `M${sx + t.ux * hr} ${sy + t.uy * hr} L${sx + t.ux * t.Rs} ${sy + t.uy * t.Rs}`);
+    });
+    L.items.forEach((it) => {
+      if (it.fork) {
+        // curved branch from the trunk's split point out to the node
+        const S = [sx + it.fork.ux * it.fork.Rs, sy + it.fork.uy * it.fork.Rs];
+        const C = [sx + it.x, sy + it.y];
+        const dv = Math.hypot(S[0] - C[0], S[1] - C[1]);
+        const v = [(S[0] - C[0]) / dv, (S[1] - C[1]) / dv];
+        const E = [C[0] + v[0] * r, C[1] + v[1] * r];
+        const k = 0.5 * Math.hypot(E[0] - S[0], E[1] - S[1]);
+        const c1 = [S[0] + it.fork.ux * k, S[1] + it.fork.uy * k];
+        const c2 = [E[0] + v[0] * k, E[1] + v[1] * k];
+        this._addWire('d:' + it.dev.entity, `M${S[0]} ${S[1]} C${c1[0]} ${c1[1]} ${c2[0]} ${c2[1]} ${E[0]} ${E[1]}`);
+      } else {
+        this._addWire(
+          'd:' + it.dev.entity,
+          `M${sx + it.ux * hr} ${sy + it.uy * hr} L${sx + it.x - it.ux * r} ${sy + it.y - it.uy * r}`
+        );
+      }
+    });
+
+    // ---- nodes
+    this._addNode('home', sx, sy, hr * 2, { icon: 'mdi:home', color: col.grid, home: true });
+    this._addNode('grid', gx, sy, pw, {
+      pylon: true, box: { l: gx - pw / 2, t: sy + pTop, w: pw, h: pBot - pTop }, color: col.grid, entity: c.grid,
+    });
+    if (hasBat) {
+      this._addBattery(gx - bw / 2, sy + by0, bw, bh, { entity: c.battery_soc || c.battery_discharge || c.battery });
+    }
+    L.pins.forEach((p) => {
+      this._addNode('d:' + p.dev.entity, gx, sy + p.y, rg * 2, {
+        icon: p.dev.icon, color: col.grid, entity: p.dev.entity, label: p.dev.name, dropIconWhenSmall: true,
+      });
+    });
+    L.items.forEach((it) => {
+      this._addNode('d:' + it.dev.entity, sx + it.x, sy + it.y, D, {
+        noIcon: true, color: it.dev.color, entity: it.dev.entity, label: it.dev.name,
+      });
+    });
+
+    // freshly built nodes take their first values without fading in
+    this._stage.classList.add('nofx');
+    cancelAnimationFrame(this._nofx);
+    this._nofx = requestAnimationFrame(() => (this._nofx = requestAnimationFrame(() => this._stage.classList.remove('nofx'))));
+  }
+
+  _addWire(key, d) {
+    const path = document.createElementNS(SVGNS, 'path');
+    path.setAttribute('d', d);
+    path.setAttribute('class', 'w');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke-width', '2');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    path.setAttribute('stroke', 'var(--divider-color,#555)');
+    path.setAttribute('opacity', '0.6');
+    this._gw.appendChild(path);
+    const len = Math.max(1, path.getTotalLength());
+    const n = Math.max(1, Math.round(len / this._c.pulse_spacing));
+    const g = document.createElementNS(SVGNS, 'g');
+    g.style.display = 'none';
+    const dots = [];
+    for (let i = 0; i < n; i++) {
+      const dot = document.createElementNS(SVGNS, 'circle');
+      dot.setAttribute('r', '3');
+      dot.setAttribute('stroke-opacity', '0.3');
+      dot.setAttribute('stroke-width', '5');
+      g.appendChild(dot);
+      dots.push(dot);
+    }
+    this._gd.appendChild(g);
+    this._wires.set(key, {
+      path, g, dots, len, n, spacing: len / n, phase: Math.random() * len,
+      speed: 0, dir: 1, active: false, mixKey: '',
+    });
+  }
+
+  _addNode(key, x, y, size, o) {
+    const box = o.box || { l: x - size / 2, t: y - size / 2, w: size, h: size };
+    const el = document.createElement('div');
+    el.className = 'node idle' + (o.home ? ' home' : '') + (o.pylon ? ' pylon' : '');
+    el.style.cssText = `left:${box.l}px;top:${box.t}px;width:${box.w}px;height:${box.h}px;--c:${o.color}`;
+    el.innerHTML =
+      '<div class="top"></div><ha-icon></ha-icon><div class="val"></div><div class="val2"></div><div class="sub"></div><div class="nm"></div>';
+    let icon = el.querySelector('ha-icon');
+    if (o.pylon) {
+      const holder = document.createElement('div');
+      holder.innerHTML = ehcPylonSvg();
+      const svg = holder.firstElementChild;
+      svg.style.width = '100%';
+      svg.style.height = 64 * this._layoutInfo.u + 'px';
+      icon.replaceWith(svg);
+      icon = svg;
+    } else {
+      // on very narrow screens the car charger drops its icon so the text still fits the circle
+      if (o.icon) icon.setAttribute('icon', o.icon);
+      if (!o.icon || o.noIcon || (o.dropIconWhenSmall && this._layoutInfo.u < 0.75)) icon.style.display = 'none';
+    }
+    if (o.label) {
+      const text = ehcSplitLabel(o.label, o.noIcon ? 3 : 2);
+      const longest = Math.max(...text.split('\n').map((l) => l.length));
+      const base = longest <= 7 ? 10.5 : longest <= 9 ? 9.5 : longest <= 11 ? 8.5 : 7.5;
+      const nm = el.querySelector('.nm');
+      nm.textContent = text;
+      nm.style.setProperty('--nsz', (base * Math.max(0.75, this._layoutInfo.u)).toFixed(1) + 'px');
+      nm.style.setProperty('--nl', Math.max(2, text.split('\n').length));
+      nm.style.maxWidth = Math.round(size * 0.8) + 'px';
+      el.title = o.label;
+    }
+    if (o.entity) {
+      el.addEventListener('click', () =>
+        this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: o.entity } }))
+      );
+    }
+    this._stage.appendChild(el);
+    this._nodes.set(key, {
+      el, icon, val: el.querySelector('.val'), val2: el.querySelector('.val2'),
+      top: el.querySelector('.top'), sub: el.querySelector('.sub'),
+    });
+  }
+
+  _addBattery(l, t, w, h, o) {
+    const u = this._layoutInfo.u;
+    let el = this._battEl;
+    if (!el || !el.isConnected) {
+      el = document.createElement('div');
+      el.className = 'batt';
+      el.title = 'Battery';
+      el.innerHTML =
+        '<div class="nub"></div><div class="body">' +
+        '<div class="fillwrap"><div class="fill"><div class="sheen"></div><div class="sheen b"></div></div></div>' +
+        '<svg class="bolt" viewBox="0 0 24 24"><path d="M7 2v11h3v9l7-12h-4l4-8z"/></svg>' +
+        '<div class="txt"><div class="pct"></div><div class="kw"></div></div></div>';
+      if (o.entity) {
+        el.addEventListener('click', () =>
+          this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: o.entity } }))
+        );
+      }
+      this._stage.appendChild(el);
+      this._battEl = el;
+    }
+    // geometry only: never touch the colour / fill custom properties so the element keeps its state
+    el.style.left = l + 'px';
+    el.style.top = t + 'px';
+    el.style.width = w + 'px';
+    el.style.height = h + 'px';
+    el.style.setProperty('--nh', (10 * u).toFixed(1) + 'px');
+    // while charging the whole fill is `charge_shimmer` (purple); the shimmer bands sweeping through it are a lighter tint of it
+    const hi = ehcTint(this._c.colors.charge_shimmer, 0.6);
+    el.style.setProperty('--sh0', ehcRgba(hi, 0));
+    el.style.setProperty('--shc', ehcRgba(hi, 0.75));
+    el.style.setProperty('--shc2', ehcRgba(hi, 0.55));
+    this._nodes.set('battery', {
+      el, fill: el.querySelector('.fill'), pct: el.querySelector('.pct'), kw: el.querySelector('.kw'),
+    });
+  }
+
+  // -------------------------------------------------------------- state
+  _apply(h, devs) {
+    const c = this._c;
+    const thr = c.hide_below;
+    const col = c.colors;
+    const hasBat = this._hasBattery();
+
+    let G = ehcWatts(h, c.grid) || 0;
+    if (c.grid_invert) G = -G;
+
+    // battery: separate "into battery" and "out to house" sensors (or a single signed one as a fallback)
+    let chg = 0;
+    let dis = 0;
+    if (c.battery_charge || c.battery_discharge) {
+      chg = Math.max(0, ehcWatts(h, c.battery_charge) || 0);
+      dis = Math.max(0, ehcWatts(h, c.battery_discharge) || 0);
+    } else if (c.battery) {
+      let B = ehcWatts(h, c.battery) || 0;
+      if (c.battery_invert) B = -B;
+      dis = Math.max(0, B);
+      chg = Math.max(0, -B);
+    }
+    const soc = c.battery_soc ? parseFloat(h.states[c.battery_soc]?.state) : NaN;
+
+    const ws = devs.map((d) => Math.max(0, ehcWatts(h, d.entity) || 0));
+    const pinned = devs.reduce((a, d, i) => a + (d.pin ? ws[i] : 0), 0);
+
+    // grid power is split: pinned loads and battery charging come straight off the grid;
+    // whatever is left feeds the house hub (negative = exporting through the hub)
+    const toHub = G - pinned - chg;
+    const hubLoad = Math.max(0, toHub + dis);
+
+    const sup = [
+      [Math.max(0, toHub), col.grid],
+      [dis, col.battery],
+    ].filter((s) => s[0] > 0);
+    const supTot = sup.reduce((a, s) => a + s[0], 0);
+    const mix = supTot > 0 ? sup.map((s) => [s[0] / supTot, s[1]]) : [[1, col.grid]];
+    const hubColor = dis > Math.max(0, toHub) ? col.battery : col.grid;
+
+    // ---- wires
+    this._flow('grid', toHub, toHub >= 0 ? [[1, col.grid]] : [[1, col.battery]]);
+    this._flow('bat', dis, [[1, col.battery]]);
+    this._flow('gb', chg, [[1, col.grid]]);
+    devs.forEach((d, i) => this._flow('d:' + d.entity, ws[i], d.pin ? [[1, col.grid]] : mix));
+    ((this._layoutInfo && this._layoutInfo.trunks) || []).forEach((t) => {
+      const tot = t.entities.reduce((a, e) => a + Math.max(0, ws[devs.findIndex((d) => d.entity === e)] || 0), 0);
+      this._flow(t.key, tot, mix);
+    });
+
+    // ---- pylon colour from the incoming current (import only; exporting stays blue)
+    let gridColor = col.grid;
+    if (G >= thr) {
+      let amps = null;
+      if (c.grid_current) {
+        const a = parseFloat(h.states[c.grid_current]?.state);
+        if (!isNaN(a)) amps = Math.abs(a);
+      }
+      if (amps === null) {
+        const vs = typeof c.grid_voltage === 'string' ? parseFloat(h.states[c.grid_voltage]?.state) : c.grid_voltage;
+        amps = G / (vs > 0 ? vs : 230);
+      }
+      // `grid_bands` (explicit amps) overrides the default fuse-relative bands
+      const bands = (c.grid_bands || EHC_GRID_BANDS.map(([f, col2]) => [f * (c.fuse_rating > 0 ? c.fuse_rating : 100), col2])).slice().sort((a, b) => b[0] - a[0]);
+      const hit = bands.find((b) => amps > b[0]);
+      if (hit) gridColor = hit[1];
+    }
+
+    // ---- nodes
+    this._node('home', { val: ehcFmt(hubLoad), sub: 'House', active: true, color: hubColor });
+    this._node('grid', {
+      val: (G >= thr ? '→ ' : G <= -thr ? '← ' : '') + ehcFmt(G),
+      sub: 'Grid',
+      color: gridColor,
+      active: Math.abs(G) >= thr,
+    });
+    if (hasBat) {
+      // outline: green unless discharging; it then runs towards red as the discharge approaches `inverter_limit`.
+      // The fill colour follows the state of charge. The reading is whichever of charge / discharge is flowing.
+      const f = Math.min(1, dis / (c.inverter_limit > 0 ? c.inverter_limit : 11000));
+      const charging = chg >= thr;
+      this._battery({
+        soc,
+        fill: charging ? c.colors.charge_shimmer : c.colors.battery_fill || ehcFillColor(soc), // purple while charging, else by state of charge (colors.battery_fill forces one fixed colour)
+        color: `hsl(${Math.round(120 * (1 - f))} 90% 50%)`,
+        glow: 6 + 16 * f,
+        charging,
+        kw: charging ? '↓ ' + ehcFmt(chg) : dis >= thr ? '↑ ' + ehcFmt(dis) : '0 W',
+        cd: 2.4 - 1.6 * f, // charging sweep gets faster with the charge rate
+      });
+    }
+    devs.forEach((d, i) => {
+      // background glow grows with power up to `device_glow_max`
+      const f = Math.min(1, ws[i] / (c.device_glow_max > 0 ? c.device_glow_max : 2000));
+      this._node('d:' + d.entity, { val: ehcFmt(ws[i]), active: ws[i] >= thr, glow: d.pin ? null : { blur: 4 + 30 * f, spread: -2 + 6 * f } });
+    });
+  }
+
+  _battery(o) {
+    const n = this._nodes.get('battery');
+    if (!n) return;
+    n.el.style.setProperty('--bc', o.color);
+    n.el.style.setProperty('--fc', o.fill);
+    n.el.style.setProperty('--gl', o.glow.toFixed(1) + 'px');
+    n.el.style.setProperty('--cd', o.cd.toFixed(2) + 's');
+    n.fill.style.height = (isNaN(o.soc) ? 0 : Math.max(0, Math.min(100, o.soc))) + '%';
+    n.pct.textContent = isNaN(o.soc) ? '–' : Math.round(o.soc) + '%';
+    n.kw.textContent = o.kw;
+    n.el.classList.toggle('charging', !!o.charging);
+  }
+
+  _node(key, o) {
+    const n = this._nodes.get(key);
+    if (!n) return;
+    n.val.textContent = o.val;
+    n.val.style.color = o.valColor || '';
+    n.val2.textContent = o.val2 || '';
+    n.val2.style.display = o.val2 ? '' : 'none';
+    n.val2.style.color = o.val2Color || '';
+    n.sub.textContent = o.sub || '';
+    n.sub.style.display = o.sub ? '' : 'none';
+    n.top.textContent = o.top || '';
+    n.top.style.display = o.top ? '' : 'none';
+    if (o.icon && n.icon.getAttribute('icon') !== o.icon) n.icon.setAttribute('icon', o.icon);
+    if (o.color) n.el.style.setProperty('--c', o.color);
+    if (o.glow) {
+      n.el.style.setProperty('--ng', o.glow.blur.toFixed(1) + 'px');
+      n.el.style.setProperty('--ngs', o.glow.spread.toFixed(1) + 'px');
+    }
+    n.el.classList.toggle('idle', !o.active);
+    n.el.classList.toggle('on', !!o.active);
+  }
+
+  _flow(key, flow, mix) {
+    const w = this._wires.get(key);
+    if (!w) return;
+    const c = this._c;
+    const a = Math.abs(flow);
+    const active = a >= c.hide_below;
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    w.active = active;
+    w.dir = flow >= 0 ? 1 : -1;
+    // pulse speed grows with power: ~29 px/s at 100 W, ~65 at 1 kW, ~160 at 8 kW
+    w.speed = active && !reduce ? c.speed * (12 + 52.5 * Math.sqrt(a / 1000)) : 0;
+    w.g.style.display = active ? '' : 'none';
+    const r = 2.5 + Math.min(1.8, a / 6000);
+    const mixKey = mix.map((m) => m[1] + m[0].toFixed(2)).join(',') + '|' + r.toFixed(1);
+    if (mixKey !== w.mixKey) {
+      w.mixKey = mixKey;
+      w.dots.forEach((dot, i) => {
+        const colr = ehcColorAt(mix, (i + 0.5) / w.n);
+        dot.setAttribute('fill', colr);
+        dot.setAttribute('stroke', colr);
+        dot.setAttribute('r', r.toFixed(1));
+      });
+    }
+    w.path.setAttribute('stroke', active ? mix.reduce((x, y) => (y[0] > x[0] ? y : x))[1] : 'var(--divider-color,#555)');
+    w.path.setAttribute('opacity', active ? '0.45' : '0.6');
+    if (active) this._place(w);
+  }
+
+  // ---------------------------------------------------------- animation
+  _place(w) {
+    for (let i = 0; i < w.n; i++) {
+      let d = (w.phase + i * w.spacing) % w.len;
+      if (w.dir < 0) d = w.len - d;
+      const p = w.path.getPointAtLength(d);
+      const dot = w.dots[i];
+      dot.setAttribute('cx', p.x.toFixed(1));
+      dot.setAttribute('cy', p.y.toFixed(1));
+      dot.setAttribute('opacity', Math.min(1, d / 10, (w.len - d) / 10).toFixed(2));
+    }
+  }
+
+  _tick(t) {
+    this._raf = requestAnimationFrame(this._tickBound);
+    const dt = this._last ? Math.min(0.1, (t - this._last) / 1000) : 0;
+    this._last = t;
+    if (!dt) return;
+    for (const w of this._wires.values()) {
+      if (!w.active || !w.speed) continue;
+      w.phase = (w.phase + w.speed * dt) % w.len;
+      this._place(w);
+    }
+  }
+}
+
+customElements.define('energy-hub-card', EnergyHubCard);
+window.customCards = window.customCards || [];
+window.customCards.push({
+  type: 'energy-hub-card',
+  name: 'Energy Hub',
+  description: 'Hub-and-spoke power flow with rings of loads, animated pulses scaled to power, and grid-fed loads.',
+});
