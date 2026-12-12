@@ -245,6 +245,10 @@ class EnergyHubCard extends HTMLElement {
     return 9;
   }
 
+  static getConfigElement() {
+    return document.createElement('energy-hub-card-editor');
+  }
+
   static getStubConfig() {
     return {
       grid: 'sensor.grid_power',
@@ -1057,6 +1061,214 @@ class EnergyHubCard extends HTMLElement {
     }
   }
 }
+
+// ------------------------------------------------------------------ visual editor
+const EHC_ENT = { entity: { domain: 'sensor' } };
+const EHC_NUM = (min, max, unit, step) => ({ number: { min, max, step: step || 1, mode: 'box', ...(unit ? { unit_of_measurement: unit } : {}) } });
+const EHC_EDITOR_SCHEMA = [
+  { name: 'title', selector: { text: {} } },
+  {
+    type: 'expandable', name: '', title: 'Grid', expanded: true,
+    schema: [
+      { name: 'grid', required: true, selector: EHC_ENT },
+      { name: 'grid_invert', selector: { boolean: {} } },
+      { name: 'fuse_rating', selector: EHC_NUM(10, 300, 'A') },
+      { name: 'grid_current', selector: EHC_ENT },
+    ],
+  },
+  {
+    type: 'expandable', name: '', title: 'Battery', expanded: true,
+    schema: [
+      { name: 'battery_charge', selector: EHC_ENT },
+      { name: 'battery_discharge', selector: EHC_ENT },
+      { name: 'battery_soc', selector: EHC_ENT },
+      { name: 'inverter_limit', selector: EHC_NUM(500, 100000, 'W', 100) },
+    ],
+  },
+  {
+    type: 'expandable', name: '', title: 'Solar', expanded: true,
+    schema: [
+      { name: 'solar', selector: EHC_ENT },
+      { name: 'solar_max_power', selector: EHC_NUM(100, 100000, 'W', 100) },
+    ],
+  },
+  {
+    type: 'expandable', name: '', title: 'Display and behaviour', expanded: false,
+    schema: [
+      { name: 'auto_discover', selector: { boolean: {} } },
+      { name: 'max_auto', selector: EHC_NUM(0, 19) },
+      { name: 'auto_hold', selector: EHC_NUM(0, 3600, 's') },
+      { name: 'hide_below', selector: EHC_NUM(0, 500, 'W') },
+      { name: 'device_glow_max', selector: EHC_NUM(100, 20000, 'W', 100) },
+      { name: 'speed', selector: EHC_NUM(0.1, 5, '', 0.1) },
+    ],
+  },
+];
+const EHC_EDITOR_DEFAULTS = {
+  grid_invert: false, fuse_rating: 100, inverter_limit: 11000, solar_max_power: 6000, auto_discover: false,
+  max_auto: 6, auto_hold: 120, hide_below: 5, device_glow_max: 2000, speed: 1,
+};
+const EHC_EDITOR_LABELS = {
+  title: 'Title', grid: 'Grid power sensor (W)', grid_invert: 'Grid sensor is + for export', fuse_rating: 'Incoming fuse rating',
+  grid_current: 'Grid current sensor (A, optional)', battery_charge: 'Battery charge power (into battery, W)',
+  battery_discharge: 'Battery discharge power (out to house, W)', battery_soc: 'Battery state of charge (%)',
+  inverter_limit: 'Inverter limit', solar: 'Solar generation sensor (W)', solar_max_power: 'Solar array maximum',
+  auto_discover: 'Auto-discover other power sensors', max_auto: 'Maximum auto-discovered devices',
+  auto_hold: 'Keep idle devices visible for', hide_below: 'Treat power below this as idle', device_glow_max: 'Device glow is strongest at',
+  speed: 'Pulse speed multiplier', entity: 'Device power sensor (W)', name: 'Name (optional)', icon: 'Icon (grid-fed only)',
+  source_grid: 'Fed from the grid (like the car charger)', always_show: 'Always show (never auto-hide)',
+};
+const EHC_DEVICE_SCHEMA = [
+  { name: 'entity', required: true, selector: EHC_ENT },
+  { type: 'grid', name: '', schema: [{ name: 'name', selector: { text: {} } }, { name: 'icon', selector: { icon: {} } }] },
+  { type: 'grid', name: '', schema: [{ name: 'source_grid', selector: { boolean: {} } }, { name: 'always_show', selector: { boolean: {} } }] },
+];
+const ehcDevToForm = (d) => {
+  d = typeof d === 'string' ? { entity: d } : d || {};
+  const { source, ...rest } = d;
+  return { ...rest, source_grid: source === 'grid' };
+};
+const ehcFormToDev = (f) => {
+  const { source_grid, ...rest } = f;
+  const o = {};
+  Object.entries(rest).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '' && v !== false) o[k] = v;
+  });
+  if (source_grid) o.source = 'grid';
+  return Object.keys(o).length === 1 && o.entity ? o.entity : o;
+};
+
+class EnergyHubCardEditor extends HTMLElement {
+  constructor() {
+    super();
+    this._root = this.attachShadow({ mode: 'open' });
+    this._cfg = {};
+  }
+
+  setConfig(config) {
+    this._cfg = config || {};
+    if (!this._main) this._build();
+    this._sync();
+  }
+
+  set hass(h) {
+    this._hass = h;
+    if (this._main) this._main.hass = h;
+    (this._rows || []).forEach((r) => (r.form.hass = h));
+  }
+
+  _label = (s) => EHC_EDITOR_LABELS[s.name] || s.title || s.name;
+
+  _build() {
+    this._root.innerHTML = `
+      <style>
+        :host{display:block}
+        h4{margin:18px 0 6px;font-size:1em;font-weight:500}
+        .dev{border:1px solid var(--divider-color,#444);border-radius:10px;padding:8px 10px;margin:8px 0}
+        .bar{display:flex;gap:6px;justify-content:flex-end;margin-top:2px}
+        button{font:inherit;cursor:pointer;border:1px solid var(--divider-color,#555);background:transparent;
+               color:var(--primary-text-color);border-radius:8px;padding:4px 10px}
+        button.add{margin-top:4px;border-color:var(--primary-color,#03a9f4);color:var(--primary-color,#03a9f4)}
+        button:disabled{opacity:.4;cursor:default}
+        .hint{color:var(--secondary-text-color);font-size:.85em;margin:2px 0 6px}
+      </style>
+      <div class="main"></div>
+      <h4>Devices</h4>
+      <div class="hint">Listed devices hide automatically when idle unless marked "Always show" or "Fed from the grid". Order sets their colours.</div>
+      <div class="devs"></div>
+      <button class="add" type="button">+ Add device</button>
+      <div class="hint" style="margin-top:14px">Colours, <code>exclude</code> and other advanced options can be set in the YAML editor.</div>`;
+    this._main = document.createElement('ha-form');
+    this._main.schema = EHC_EDITOR_SCHEMA;
+    this._main.computeLabel = this._label;
+    this._main.hass = this._hass;
+    this._main.addEventListener('value-changed', (e) => this._mainChanged(e.detail.value));
+    this._root.querySelector('.main').appendChild(this._main);
+    this._devsEl = this._root.querySelector('.devs');
+    this._root.querySelector('.add').addEventListener('click', () => {
+      this._emit({ ...this._cfg, devices: [...this._devices(), { entity: '' }] });
+    });
+    this._rows = [];
+  }
+
+  _devices() {
+    return Array.isArray(this._cfg.devices) ? this._cfg.devices : [];
+  }
+
+  _sync() {
+    this._main.data = { ...EHC_EDITOR_DEFAULTS, ...this._cfg };
+    const devs = this._devices();
+    // rebuild the device rows only when their number changes, so typing is never interrupted
+    if (this._rows.length !== devs.length) {
+      this._devsEl.textContent = '';
+      this._rows = devs.map((_, i) => this._makeRow(i, devs.length));
+    }
+    this._rows.forEach((r, i) => (r.form.data = ehcDevToForm(devs[i])));
+  }
+
+  _makeRow(i, n) {
+    const el = document.createElement('div');
+    el.className = 'dev';
+    const form = document.createElement('ha-form');
+    form.schema = EHC_DEVICE_SCHEMA;
+    form.computeLabel = this._label;
+    form.hass = this._hass;
+    form.addEventListener('value-changed', (e) => {
+      const devs = this._devices().slice();
+      devs[i] = ehcFormToDev(e.detail.value);
+      this._emit({ ...this._cfg, devices: devs });
+    });
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    const mk = (txt, title, fn, dis) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = txt;
+      b.title = title;
+      b.disabled = !!dis;
+      b.addEventListener('click', fn);
+      bar.appendChild(b);
+    };
+    const move = (j) => {
+      const devs = this._devices().slice();
+      [devs[i], devs[j]] = [devs[j], devs[i]];
+      this._emit({ ...this._cfg, devices: devs });
+    };
+    mk('▲', 'Move up', () => move(i - 1), i === 0);
+    mk('▼', 'Move down', () => move(i + 1), i === n - 1);
+    mk('Remove', 'Remove this device', () => {
+      const devs = this._devices().slice();
+      devs.splice(i, 1);
+      this._emit({ ...this._cfg, devices: devs });
+    });
+    el.append(form, bar);
+    this._devsEl.appendChild(el);
+    return { el, form };
+  }
+
+  _mainChanged(value) {
+    const out = { ...this._cfg };
+    const keys = [];
+    const walk = (sch) => sch.forEach((f) => (f.schema ? walk(f.schema) : f.name && keys.push(f.name)));
+    walk(EHC_EDITOR_SCHEMA);
+    keys.forEach((k) => {
+      const v = value[k];
+      const dflt = EHC_EDITOR_DEFAULTS[k];
+      if (v === undefined || v === null || v === '') delete out[k];
+      else if (v === dflt && !(k in this._cfg)) delete out[k]; // don't write untouched defaults
+      else out[k] = v;
+    });
+    this._emit(out);
+  }
+
+  _emit(config) {
+    if (Array.isArray(config.devices) && !config.devices.length) delete config.devices;
+    this._cfg = config;
+    this._sync();
+    this.dispatchEvent(new CustomEvent('config-changed', { detail: { config }, bubbles: true, composed: true }));
+  }
+}
+customElements.define('energy-hub-card-editor', EnergyHubCardEditor);
 
 customElements.define('energy-hub-card', EnergyHubCard);
 window.customCards = window.customCards || [];

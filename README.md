@@ -25,6 +25,11 @@ Copy `energy-hub-card.js` to `/config/www/` and add a dashboard resource:
 
 See [`example-dashboard.yaml`](example-dashboard.yaml) for a fuller, commented config.
 
+## Configuring
+
+Add the card from the dashboard editor and use the visual editor for sensors, solar, battery limits and the device list
+(add, remove, reorder, mark as grid-fed or always-shown). Colours and `exclude` are YAML-only.
+
 ## Example
 
 ```yaml
