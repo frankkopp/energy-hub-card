@@ -614,11 +614,39 @@ class EnergyHubCard extends HTMLElement {
       if (clear) {
         this._addWire('sol', `M${px} ${py} L${qx} ${qy}`);
       } else {
-        const a = ((180 + 38) * Math.PI) / 180;
-        const Rg = L.R1 + r + 26 * u;
-        const g0x = sx + Math.cos(a) * Rg;
-        const xb = Math.max(gx + rg + 30 * u, g0x); // clear of the grid-fed loads' trunk, then straight down to the wedge
-        this._addWire('sol', `M${px} ${py} L${xb} ${py} L${xb} ${sy + Math.sin(a) * Rg} L${g0x} ${sy + Math.sin(a) * Rg} L${sx + Math.cos(a) * hr} ${sy + Math.sin(a) * hr}`);
+        // out to the right of the column (clear of the car charger and its trunk), down, then a shallow run into the house
+        const xb = gx + rg + (L.pins.length > 1 ? 28 : 18) * u;
+        const run = (deg) => {
+          const yt = sy - Math.abs(sx - xb) * Math.tan((deg * Math.PI) / 180); // where the shallow run starts
+          const d = Math.hypot(sx - xb, sy - yt);
+          const H = [sx - ((sx - xb) / d) * hr, sy - ((sy - yt) / d) * hr];
+          return { yt, H };
+        };
+        const free = (yt, H) => {
+          const seg2 = (H[0] - xb) ** 2 + (H[1] - yt) ** 2;
+          return L.items.every((it) => {
+            const cx = sx + it.x, cy = sy + it.y;
+            const t = Math.max(0, Math.min(1, ((cx - xb) * (H[0] - xb) + (cy - yt) * (H[1] - yt)) / seg2));
+            return Math.hypot(xb + (H[0] - xb) * t - cx, yt + (H[1] - yt) * t - cy) > r + 12 * u;
+          });
+        };
+        let pick = run(36);
+        for (let deg = 36; deg >= 14; deg -= 4) {
+          pick = run(deg);
+          if (free(pick.yt, pick.H)) break;
+        }
+        const pts = [[px, py], [xb, py], [xb, pick.yt], pick.H];
+        const rr = 18 * u;
+        let d = `M${pts[0][0]} ${pts[0][1]}`;
+        for (let i = 1; i < pts.length - 1; i++) {
+          const [p0, p1, p2] = [pts[i - 1], pts[i], pts[i + 1]];
+          const l1 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]), l2 = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+          const k1 = Math.min(rr, l1 / 2), k2 = Math.min(rr, l2 / 2);
+          d += ` L${p1[0] + ((p0[0] - p1[0]) / l1) * k1} ${p1[1] + ((p0[1] - p1[1]) / l1) * k1}`;
+          d += ` Q${p1[0]} ${p1[1]} ${p1[0] + ((p2[0] - p1[0]) / l2) * k2} ${p1[1] + ((p2[1] - p1[1]) / l2) * k2}`;
+        }
+        d += ` L${pts[pts.length - 1][0]} ${pts[pts.length - 1][1]}`;
+        this._addWire('sol', d);
       }
     }
     L.trunks.forEach((t) => {
