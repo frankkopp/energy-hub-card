@@ -64,7 +64,8 @@ devices:
 |---|---|---|
 | `grid` | required | Grid power sensor (W) |
 | `grid_invert` | `false` | Set if your sensor is + for export |
-| `grid_current` | | Grid amps sensor; otherwise amps = W / `grid_voltage` |
+| `grid_current` | | Grid amps sensor, or a list of per-phase sensors (the highest is used). Otherwise amps = W / (`grid_voltage` x `phases`) |
+| `phases` | `1` | 1, 2 or 3. Set 3 on a three-phase supply so the pylon colour isn't ~3x too high when there is no current sensor |
 | `grid_voltage` | `230` | Number or voltage sensor |
 | `battery_charge` / `battery_discharge` | | Power into / out of the battery (W) |
 | `battery_soc` | | State of charge (%) |
@@ -72,6 +73,7 @@ devices:
 | `solar_battery` | | Optional: solar power going straight into the battery (W). Adds a second cable from the panel to the battery |
 | `solar_max_power` | `6000` | Total array capacity (W); the icon is fully lit when `solar` + `solar_battery` reach this |
 | `battery` / `battery_invert` | | Single signed battery sensor fallback |
+| `battery_scale` | `large` | `small` (as wide as a load circle), `medium` or `large` |
 | `inverter_limit` | `11000` | W at which the battery outline is fully red (`battery_max_power` still works) |
 | `fuse_rating` | `100` | Incoming fuse (A); pylon turns yellow/amber/red/purple at 30/60/75/85 % |
 | `grid_bands` | | Explicit `[[amps, colour], ...]` overriding the fuse-based bands |
@@ -79,7 +81,9 @@ devices:
 | `devices` | `[]` | Entity ids or `{entity, name, icon, color, source: grid, always_show}` |
 | `auto_discover` | `false` | Also show power-class sensors that are drawing power |
 | `exclude` / `max_auto` | `[]` / `6` | Filters for auto discovery |
-| `auto_hold` | `120` | Seconds a ring device stays after going idle |
+| `auto_hold` | `120` | Seconds a ring device stays visible after going idle |
+| `slot_hold_minutes` | `30` | Minutes an idle ring device keeps its position. After that its spot is released and the others close up (same order, same colours) |
+| `labels` | | Override text: `house`, `grid`, `battery`, `solar`, `to_house`, `to_battery`. Defaults follow the Home Assistant language (en, fr, de, es, nl, it, pt; machine-written) |
 | `hide_below` | `5` | W below which a wire is idle |
 | `speed` / `pulse_spacing` | `1` / `26` | Pulse speed multiplier / spacing (px) |
 | `colors` | | `grid`, `battery`, `solar`, `charge_shimmer`, `battery_fill` |
@@ -95,3 +99,12 @@ The house hub is supplied by the grid, the battery and (if configured) solar. Th
 devices and battery charging come straight off the grid. House load = grid - grid-fed loads - battery charge + solar +
 battery discharge. Set the battery charge sensor to the battery's total charge power; anything `solar_battery` supplies
 is taken off the grid share of that charge.
+
+## Ring positions and capacity
+
+The ring holds up to 19 loads (7 inner, 12 outer). Each load keeps its position and colour; when one goes idle its spot is
+held for `slot_hold_minutes` before the ring closes up. If more loads are active than fit, the ones with the highest
+recent average power get the spots (and, when first placed, the inner ring). Positions are remembered while the page is
+open, not across reloads. Raise `max_auto` if you use `auto_discover` with many sensors.
+
+In sections dashboards the card now defaults to full width.

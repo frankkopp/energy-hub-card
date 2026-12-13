@@ -8,8 +8,11 @@ battery_soc: sensor.battery_soc                   # %
 solar: sensor.solar_power                 # optional: solar going to the house (W)
 solar_battery: sensor.solar_to_battery    # optional: solar going straight into the battery (W)
 solar_max_power: 6000                     # W - total array capacity
+battery_scale: large                      # small | medium | large
 inverter_limit: 11000                     # W - battery outline fully red at this discharge
 fuse_rating: 100                          # A - pylon colour bands are 30/60/75/85 % of this
+phases: 1                                 # 3 for a three-phase supply (when no grid_current)
+# grid_current: [sensor.l1_current, sensor.l2_current, sensor.l3_current]   # optional per-phase amps
 grid_voltage: 230                         # number, or a voltage sensor
 device_glow_max: 2000                     # W - ring device glow is strongest here
 devices:
@@ -25,3 +28,7 @@ devices:
     color: '#ff8a65'                      # optional fixed colour
 # auto_discover: true                     # also show other power sensors that are drawing power
 # exclude: [battery, inverter, grid]
+# slot_hold_minutes: 30                   # how long an idle device keeps its position in the ring
+# labels:                                 # override the text (defaults follow the HA language)
+#   house: Home
+#   grid: Mains
