@@ -226,7 +226,8 @@ class EnergyHubCard extends HTMLElement {
     if (config.battery_max_power != null && config.inverter_limit == null) config = { ...config, inverter_limit: config.battery_max_power }; // old name
     this._c = {
       title: '',
-      hide_below: 5, // W: below this a wire counts as idle
+      hide_below: 5, // W: loads in the ring below this count as idle (hidden after `auto_hold`, wire stops)
+      flow_min: 5, // W: the grid, battery and solar wires and readouts count as idle below this
       grid_invert: false, // true if your grid sensor is + for export
       battery_invert: false, // only used with the single signed `battery` fallback sensor
       devices: [],
@@ -996,7 +997,8 @@ class EnergyHubCard extends HTMLElement {
   // -------------------------------------------------------------- state
   _apply(h, devs) {
     const c = this._c;
-    const thr = c.hide_below;
+    const thr = c.flow_min; // grid / battery / solar wires and readouts
+    const dthr = c.hide_below; // ring loads only
     const col = c.colors;
     const hasBat = this._hasBattery();
 
@@ -1044,10 +1046,10 @@ class EnergyHubCard extends HTMLElement {
     this._flow('bat', dis, [[1, col.battery]]);
     this._flow('gb', gridToBat, [[1, col.grid]]);
     if (SB > 0 || c.solar_battery) this._flow('sb', SB, [[1, col.solar]]);
-    devs.forEach((d, i) => this._flow('d:' + d.entity, ws[i], d.pin ? [[1, col.grid]] : mix));
+    devs.forEach((d, i) => this._flow('d:' + d.entity, ws[i], d.pin ? [[1, col.grid]] : mix, dthr));
     ((this._layoutInfo && this._layoutInfo.trunks) || []).forEach((t) => {
       const tot = t.entities.reduce((a, e) => a + Math.max(0, ws[devs.findIndex((d) => d.entity === e)] || 0), 0);
-      this._flow(t.key, tot, mix);
+      this._flow(t.key, tot, mix, dthr);
     });
 
     // ---- pylon colour from the incoming current (import only; exporting stays blue)
@@ -1126,7 +1128,7 @@ class EnergyHubCard extends HTMLElement {
     devs.forEach((d, i) => {
       // background glow grows with power up to `device_glow_max`
       const f = Math.min(1, ws[i] / (c.device_glow_max > 0 ? c.device_glow_max : 2000));
-      this._node('d:' + d.entity, { val: ehcFmt(ws[i]), active: ws[i] >= thr, glow: d.pin ? null : { blur: 4 + 30 * f, spread: -2 + 6 * f } });
+      this._node('d:' + d.entity, { val: ehcFmt(ws[i]), active: ws[i] >= dthr, glow: d.pin ? null : { blur: 4 + 30 * f, spread: -2 + 6 * f } });
     });
   }
 
@@ -1165,12 +1167,12 @@ class EnergyHubCard extends HTMLElement {
     n.el.classList.toggle('on', !!o.active);
   }
 
-  _flow(key, flow, mix) {
+  _flow(key, flow, mix, min) {
     const w = this._wires.get(key);
     if (!w) return;
     const c = this._c;
     const a = Math.abs(flow);
-    const active = a >= c.hide_below;
+    const active = a >= (min !== undefined ? min : c.flow_min);
     const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     w.active = active;
     w.dir = flow >= 0 ? 1 : -1;
@@ -1260,6 +1262,7 @@ const EHC_EDITOR_SCHEMA = [
       { name: 'auto_hold', selector: EHC_NUM(0, 3600, 's') },
       { name: 'slot_hold_minutes', selector: EHC_NUM(0, 1440, 'min') },
       { name: 'hide_below', selector: EHC_NUM(0, 500, 'W') },
+      { name: 'flow_min', selector: EHC_NUM(0, 500, 'W') },
       { name: 'device_glow_max', selector: EHC_NUM(100, 20000, 'W', 100) },
       { name: 'speed', selector: EHC_NUM(0.1, 5, '', 0.1) },
     ],
@@ -1272,7 +1275,7 @@ const EHC_EDITOR_SCHEMA = [
 const EHC_LABEL_KEYS = ['house', 'grid', 'battery', 'solar', 'to_house', 'to_battery'];
 const EHC_EDITOR_DEFAULTS = {
   phases: 1, battery_scale: 'large', slot_hold_minutes: 30, grid_invert: false, fuse_rating: 100, inverter_limit: 11000, solar_max_power: 6000, auto_discover: false,
-  max_auto: 6, auto_hold: 120, hide_below: 5, device_glow_max: 2000, speed: 1,
+  max_auto: 6, auto_hold: 120, hide_below: 5, flow_min: 5, device_glow_max: 2000, speed: 1,
 };
 const EHC_EDITOR_LABELS = {
   title: 'Title', grid: 'Grid power sensor (W)', grid_invert: 'Grid sensor is + for export', fuse_rating: 'Incoming fuse rating',
@@ -1282,7 +1285,7 @@ const EHC_EDITOR_LABELS = {
   battery_discharge: 'Battery discharge power (out to house, W)', battery_soc: 'Battery state of charge (%)',
   inverter_limit: 'Inverter limit', solar: 'Solar to house (W)', solar_battery: 'Solar direct to battery (W, optional)', solar_max_power: 'Total solar array capacity',
   auto_discover: 'Auto-discover other power sensors', max_auto: 'Maximum auto-discovered devices',
-  auto_hold: 'Keep idle devices visible for', hide_below: 'Treat power below this as idle', device_glow_max: 'Device glow is strongest at',
+  auto_hold: 'Keep idle devices visible for', hide_below: 'Loads: treat power below this as idle', flow_min: 'Grid, battery and solar wires: idle below', device_glow_max: 'Device glow is strongest at',
   speed: 'Pulse speed multiplier', entity: 'Device power sensor (W)', name: 'Name (optional)', icon: 'Icon (grid-fed only)',
   source_grid: 'Fed from the grid (like the car charger)', always_show: 'Always show (never auto-hide)',
 };

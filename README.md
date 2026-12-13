@@ -84,7 +84,8 @@ devices:
 | `auto_hold` | `120` | Seconds a ring device stays visible after going idle |
 | `slot_hold_minutes` | `30` | Minutes an idle ring device keeps its position. After that its spot is released and the others close up (same order, same colours) |
 | `labels` | | Override text: `house`, `grid`, `battery`, `solar`, `to_house`, `to_battery`. Defaults follow the Home Assistant language (en, fr, de, es, nl, it, pt; machine-written) |
-| `hide_below` | `5` | W below which a wire is idle |
+| `hide_below` | `5` | Ring loads only: W below which a load counts as idle (its wire stops and it auto-hides) |
+| `flow_min` | `5` | W below which the grid, battery and solar wires and readouts count as idle |
 | `speed` / `pulse_spacing` | `1` / `26` | Pulse speed multiplier / spacing (px) |
 | `colors` | | `grid`, `battery`, `solar`, `charge_shimmer`, `battery_fill` |
 
