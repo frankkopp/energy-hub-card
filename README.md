@@ -3,7 +3,11 @@
 A Home Assistant Lovelace card that shows your whole house as a hub with every load around it, and animated pulses
 running along each wire at a speed that follows the power flowing.
 
-![Preview](images/preview.png)
+![Preview with solar feeding the battery](images/preview.png)
+
+Without `solar_battery` the layout puts the car charger above the pylon and the battery at the bottom:
+
+![Preview without solar_battery](images/preview-no-solar-battery.png)
 
 - Pylon for the grid, tall battery graphic (fill follows state of charge, purple shimmer while charging, outline glows
   green to red as discharge approaches the inverter limit)
