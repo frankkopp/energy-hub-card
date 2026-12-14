@@ -192,7 +192,19 @@ const ehcPylonSvg = () => {
     <g class="ins"><circle cx="24" cy="21" r="1.6"/><circle cx="56" cy="21" r="1.6"/><circle cx="4" cy="40" r="1.6"/><circle cx="76" cy="40" r="1.6"/></g></svg>`;
 };
 
-const c0 = (c) => [c.battery_scale, !!c.solar, !!c.solar_battery].join(','); // config that changes the geometry
+const c0 = (c) => [c.battery_scale, !!c.solar, !!c.solar_battery, String(c.column_order || ''), c.house_position].join(','); // config that changes the geometry
+// Left column order, top to bottom. `column_order` takes a list or a comma-separated string of solar, battery, grid;
+// parts that are not configured are skipped and missing ones are appended in the default order.
+const ehcColumnOrder = (c, hasSolar, hasBat, hasSB) => {
+  const def = hasSB ? ['solar', 'battery', 'grid'] : ['solar', 'grid', 'battery'];
+  const want = Array.isArray(c.column_order) ? c.column_order : String(c.column_order || '').split(',');
+  const ok = (k) => k === 'grid' || (k === 'solar' && hasSolar) || (k === 'battery' && hasBat);
+  const out = [];
+  [...want.map((k) => String(k).trim().toLowerCase()), ...def].forEach((k) => {
+    if (['solar', 'battery', 'grid'].includes(k) && ok(k) && !out.includes(k)) out.push(k);
+  });
+  return out;
+};
 // Built-in label translations, picked from the Home Assistant language (machine-written: override any of them with `labels:`)
 const EHC_I18N = {
   en: { house: 'House', grid: 'Grid', battery: 'Battery', solar: 'Solar', to_house: 'to house', to_battery: 'to battery' },
@@ -204,7 +216,8 @@ const EHC_I18N = {
   pt: { house: 'Casa', grid: 'Rede', battery: 'Bateria', solar: 'Solar', to_house: 'para a casa', to_battery: 'para a bateria' },
 };
 const EHC_RING_MAX = 19; // 7 inner + 12 outer positions
-const EHC_BATTERY_SIZES = { small: [76, 125], medium: [94, 154], large: [112, 184] }; // px at full scale
+const EHC_BATTERY_SIZES = { tiny: [40, 64], small: [76, 125], medium: [94, 154], large: [112, 184] }; // px at full scale
+// `tiny` is about the size of the pylon and the solar panel; its readings sit underneath like theirs
 
 class EnergyHubCard extends HTMLElement {
   constructor() {
@@ -239,7 +252,8 @@ class EnergyHubCard extends HTMLElement {
       pulse_spacing: 26, // px between pulses
       inverter_limit: 11000, // W: maximum inverter / battery output; the battery outline is fully red at this discharge
       phases: 1, // 1 or 3: without grid_current, amps = grid W / (grid_voltage x phases)
-      battery_scale: 'large', // small | medium | large
+      battery_scale: 'large', // tiny | small | medium | large
+      house_position: 'grid', // grid: house level with the pylon | auto: placed so the card is as short as possible
       slot_hold_minutes: 30, // minutes a ring device keeps its position after it goes idle
       fuse_rating: 100, // A: incoming main fuse; the pylon changes colour at 30 / 60 / 75 / 85 % of this
       device_glow_max: 2000, // W at which a ring device's glow is at its strongest
@@ -381,6 +395,12 @@ class EnergyHubCard extends HTMLElement {
                      gap:2px;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.7),0 0 2px rgba(0,0,0,.45);pointer-events:none;padding-top:6%}
           .batt .pct{font-size:calc(var(--fsz,12.5px) * 2.7 * var(--bsc,1));font-weight:700;line-height:1;white-space:nowrap}
           .batt .kw{font-size:calc(var(--fsz,12.5px) * 1.45 * var(--bsc,1));font-weight:700;line-height:1.1;white-space:nowrap}
+          .batt.cap .body{border-radius:7px}
+          .batt.cap .fillwrap{inset:3px;border-radius:4px}
+          .batt.cap .txt{inset:auto;top:calc(100% + 4px);left:50%;transform:translateX(-50%);padding-top:0;gap:1px;
+                         flex-direction:column-reverse;color:var(--primary-text-color);text-shadow:none}
+          .batt.cap .kw{font-size:var(--fsz,12.5px);font-weight:600}
+          .batt.cap .pct{font-size:calc(var(--fsz,12.5px) - 2px);font-weight:400;color:var(--secondary-text-color)}
           .stage.nofx .node,.stage.nofx .node *,.stage.nofx .batt,.stage.nofx .batt *{transition:none!important}
           @keyframes ehc-rise{from{transform:translateY(100%)}to{transform:translateY(-100%)}}
           @keyframes ehc-pulse{0%,100%{opacity:.5;transform:translateX(-50%) scale(.92)}50%{opacity:1;transform:translateX(-50%) scale(1.05)}}
@@ -574,6 +594,7 @@ class EnergyHubCard extends HTMLElement {
     const bsz = EHC_BATTERY_SIZES[this._c && this._c.battery_scale] || EHC_BATTERY_SIZES.large;
     const bw = bsz[0] * u; // battery width
     const bh = bsz[1] * u; // battery height (large = twice the old 92 px circle)
+    const batCap = this._c && this._c.battery_scale === 'tiny' ? 36 * u : 0; // readings under a tiny battery
     const gapV = 34 * u;
     const pad = 10 * u;
     const EX = 45; // half-angle (deg) of the empty wedge on the left, kept clear for the grid/battery wires
@@ -624,46 +645,96 @@ class EnergyHubCard extends HTMLElement {
       }
     }
 
-    // Left column. Normally: solar, grid-fed loads (car charger), pylon (on the hub's row), battery.
-    // When solar also feeds the battery directly it flips to: solar, battery, pylon, grid-fed loads, so the cable can reach.
-    const flip = !!(hasBat && hasSB);
-    let by0, by1; // battery top and bottom, relative to the grid wire row
-    if (flip) {
-      by1 = pTop - gapV;
-      by0 = by1 - bh;
-    } else {
-      by0 = hasBat ? pBot + gapV : 0;
-      by1 = by0 + bh;
-    }
-    const minLeft = items.length ? Math.min(...items.map((it) => it.x - r)) : -(hr + 10 * u);
-    const xcBat = !hasBat ? 0 : flip ? -((14 * u - by1) / Math.tan((30 * Math.PI) / 180) + bw / 2) : -((by0 + 14 * u) / Math.tan((38 * Math.PI) / 180) + bw / 2); // keeps the battery wire shallow
-    const xc = Math.min(minLeft - 34 * u - (hasBat ? bw / 2 : pw / 2), -(hr + pw / 2 + 40 * u), xcBat); // left column centre x
-    const pins = pinned.map((dev, k) => ({ dev, k, x: xc, y: flip ? pBot + gapV + rg + k * (2 * rg + gapV) : pTop - gapV - rg - k * (2 * rg + gapV) }));
-
-    // solar sits at the top of the column; when it also feeds the battery directly there is room for that cable
+    // Left column, top to bottom in `column_order`. Default: solar, battery, grid when solar also feeds the battery
+    // directly (so that cable runs straight down), otherwise solar, grid, battery. Grid-fed loads (car charger) hang
+    // off the pylon on the side away from the battery.
+    const order = ehcColumnOrder(this._c, hasSolar, hasBat, hasSB);
+    const iS = order.indexOf('solar'), iB = order.indexOf('battery'), iG = order.indexOf('grid');
+    const sbAdj = hasSB && iB === iS + 1; // solar directly above the battery: straight cable down between them
+    const sbLane = hasSB && !sbAdj; // otherwise the solar -> battery cable runs down the left of the column
+    const gbAdj = hasBat && Math.abs(iB - iG) === 1;
+    const pinsBelow = hasBat && iB < iG; // battery above the pylon: grid-fed loads hang below it
     const sw = 80 * u;
     const sh = 64 * u;
-    let sol = null;
-    if (hasSolar) {
-      const topY = flip ? by0 : pins.length ? pTop - pins.length * (2 * rg + gapV) : pTop;
-      sol = { w: sw, h: sh, t: topY - (flip ? 76 : 46) * u - sh };
+    // one reading centred under the panel: "to house" without solar_battery, "to battery" when that cable uses the lane
+    const readUnder = hasSolar && (hasSB ? sbLane : true);
+    const pinH = pinned.length * (2 * rg + gapV);
+    const height = { solar: sh + (readUnder ? 38 * u : 0), battery: bh + batCap, grid: pBot - pTop + pinH };
+    const gapAfter = (k, next) => (k === 'solar' ? (sbAdj && next === 'battery' ? 76 * u : readUnder ? 8 * u : gapV) : gapV);
+    const blk = {};
+    let cur = 0;
+    order.forEach((k, i) => {
+      blk[k] = { t: cur, b: cur + height[k] };
+      cur = blk[k].b + (i < order.length - 1 ? gapAfter(k, order[i + 1]) : 0);
+    });
+    // the pylon's wire row, in stacking coordinates
+    const row0 = blk.grid.t + (pinsBelow ? 0 : pinH) - pTop;
+    const colTop0 = blk[order[0]].t - row0;
+    const colBot0 = blk[order[order.length - 1]].b - row0;
+
+    // Vertical placement. `house_position: grid` (default) keeps the house level with the pylon. `auto` moves it to where
+    // the column and the ring overlap best, so the card is as short as it can be; among equally short placements the one
+    // closest to the pylon's row wins (a level grid wire).
+    const ringTop = Math.min(-hr, ...items.map((it) => it.y - r));
+    const ringBot = Math.max(hr, ...items.map((it) => it.y + r));
+    const lo0 = colBot0 - colTop0 <= ringBot - ringTop ? ringTop - colTop0 : ringBot - colBot0;
+    const hi0 = colBot0 - colTop0 <= ringBot - ringTop ? ringBot - colBot0 : ringTop - colTop0;
+    const gy = this._c && this._c.house_position === 'auto' ? Math.max(Math.min(lo0, hi0), Math.min(Math.max(lo0, hi0), 0)) : 0; // pylon row relative to the hub
+
+    let by0 = 0, by1 = 0; // battery top and bottom, relative to the hub
+    if (hasBat) {
+      by0 = blk.battery.t - row0 + gy;
+      by1 = by0 + bh;
     }
+    const pTopH = gy + pTop;
+    const pBotH = gy + pBot;
+    const batAy = hasBat ? Math.max(by0 + 14 * u, Math.min(by1 - 14 * u, 0)) : 0; // where the battery wire leaves
+
+    // Horizontal placement: clear of the ring, and far enough left that the grid and battery wires stay shallow
+    const solT = hasSolar ? blk.solar.t - row0 + gy : 0; // panel top, relative to the hub
+    const tanW = Math.tan((32 * Math.PI) / 180);
+    const minLeft = items.length ? Math.min(...items.map((it) => it.x - r)) : -(hr + 10 * u);
+    const colHalfR = Math.max(pw / 2, hasBat ? bw / 2 : 0);
+    const xc = Math.min(
+      minLeft - 34 * u - colHalfR,
+      -(hr + pw / 2 + 40 * u),
+      -(Math.abs(gy) / tanW + pw / 2 + hr * 0.5),
+      hasBat ? -(Math.abs(batAy) / tanW + bw / 2 + hr * 0.5) : 0,
+      // the "to house" reading right of the panel must clear ring loads at the panel's height
+      ...(hasSolar && hasSB
+        ? items
+            .filter((it) => it.y + r > solT - 10 * u && it.y - r < solT + sh)
+            .map((it) => it.x - r - 8 * u - sw / 2 - 84 * u)
+        : [])
+    ); // left column centre x
+    const pins = pinned.map((dev, k) => ({
+      dev, k, x: xc, y: pinsBelow ? pBotH + gapV + rg + k * (2 * rg + gapV) : pTopH - gapV - rg - k * (2 * rg + gapV),
+    }));
+    let sol = null;
+    if (hasSolar) sol = { w: sw, h: sh, t: solT };
+    // left lane for cables between column blocks that are not neighbours
+    const colHalfL = Math.max(pw / 2, hasBat ? bw / 2 : 0, hasSolar ? sw / 2 : 0, pins.length ? rg : 0);
+    const laneX = xc - colHalfL - 14 * u;
+    const lane = (hasBat && !gbAdj) || sbLane;
 
     const boxes = [];
     const addR = (x1, y1, x2, y2) => boxes.push([x1, y1, x2, y2]);
     const add = (x, y, rr) => addR(x - rr, y - rr, x + rr, y + rr);
     add(0, 0, hr);
-    addR(xc - pw / 2, pTop, xc + pw / 2, pBot);
-    if (hasBat) addR(xc - bw / 2, by0, xc + bw / 2, by1);
+    addR(xc - pw / 2, pTopH, xc + pw / 2, pBotH);
+    if (hasBat) addR(xc - Math.max(bw / 2, batCap ? 34 * u : 0), by0, xc + Math.max(bw / 2, batCap ? 34 * u : 0), by1 + batCap);
     pins.forEach((p) => add(p.x, p.y, rg));
-    if (sol) addR(xc - sw / 2 - 8 * u, sol.t - 10 * u, xc + sw / 2 + 84 * u, sol.t + sh);
+    if (sol) addR(xc - sw / 2 - 8 * u, sol.t - 10 * u, xc + sw / 2 + 84 * u, sol.t + height.solar);
+    if (lane) addR(laneX - 4 * u, colTop0 + gy, xc, colBot0 + gy);
     items.forEach((it) => add(it.x, it.y, r));
     const minX = Math.min(...boxes.map((b) => b[0]));
     const maxX = Math.max(...boxes.map((b) => b[2]));
     const minY = Math.min(...boxes.map((b) => b[1]));
     const maxY = Math.max(...boxes.map((b) => b[3]));
     return {
-      u, D, r, hr, rg, pw, pTop, pBot, bw, bh, by0, by1, flip, xc, sol, items, pins, trunks, R1, R2, dropped: ring.length - nIn - nOut,
+      u, D, r, hr, rg, pw, pTop: pTopH, pBot: pBotH, gy, bw, bh, batCap, by0, by1, batAy, xc, sol, items, pins, trunks, R1, R2,
+      order, sbAdj, sbLane, gbAdj, pinsBelow, readUnder, laneX,
+      dropped: ring.length - nIn - nOut,
       needW: maxX - minX + 2 * pad, H: maxY - minY + 2 * pad,
       ox: pad - minX, oy: pad - minY,
     };
@@ -706,25 +777,55 @@ class EnergyHubCard extends HTMLElement {
     const col = c.colors;
 
     // ---- wires (path is drawn source -> sink; the sign of the flow picks the direction)
-    this._addWire('grid', `M${gx + pw / 2} ${sy} L${sx - hr} ${sy}`);
-    let batAng = 0;
+    const toHub = (x, y) => {
+      const dx = sx - x, dy = sy - y, d = Math.hypot(dx, dy);
+      return [sx - (dx / d) * hr, sy - (dy / d) * hr];
+    };
+    // polyline with rounded corners
+    const rounded = (pts, rr) => {
+      let d = `M${pts[0][0]} ${pts[0][1]}`;
+      for (let i = 1; i < pts.length - 1; i++) {
+        const [p0, p1, p2] = [pts[i - 1], pts[i], pts[i + 1]];
+        const l1 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]), l2 = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+        const k1 = Math.min(rr, l1 / 2), k2 = Math.min(rr, l2 / 2);
+        d += ` L${p1[0] + ((p0[0] - p1[0]) / l1) * k1} ${p1[1] + ((p0[1] - p1[1]) / l1) * k1}`;
+        d += ` Q${p1[0]} ${p1[1]} ${p1[0] + ((p2[0] - p1[0]) / l2) * k2} ${p1[1] + ((p2[1] - p1[1]) / l2) * k2}`;
+      }
+      return d + ` L${pts[pts.length - 1][0]} ${pts[pts.length - 1][1]}`;
+    };
+    const gyA = sy + L.gy; // the pylon's wire row
+    const gH = toHub(gx + pw / 2, gyA);
+    this._addWire('grid', `M${gx + pw / 2} ${gyA} L${gH[0]} ${gH[1]}`);
+    const angOf = (x, y) => (Math.atan2(sy - y, sx - x) * 180) / Math.PI; // > 0 when the wire comes down into the hub
+    const wireAngles = [angOf(gx + pw / 2, gyA)];
+    const lx = sx + L.laneX; // left lane x, for cables between blocks that are not neighbours
+    const leftEdge = (k) =>
+      k === 'battery' ? [gx - bw / 2, sy + (by0 + by1) / 2] : k === 'grid' ? [gx - pw / 2 + 4 * u, gyA] : [gx - L.sol.w / 2 + 4 * u, sy + L.sol.t + 40 * u];
+    const viaLane = (a, b) => {
+      const A = leftEdge(a), B = leftEdge(b);
+      return rounded([A, [lx, A[1]], [lx, B[1]], B], 14 * u);
+    };
     if (hasBat) {
-      const bx = gx + bw / 2; // battery right edge: the wire to the house leaves from here, angled towards the hub
-      const dx = sx - bx;
-      const ay = L.flip
-        ? Math.max(by0 + 14 * u, Math.min(by1 - 14 * u, -dx * Math.tan((34 * Math.PI) / 180)))
-        : Math.min(by1 - 14 * u, Math.max(by0 + 14 * u, dx * Math.tan((34 * Math.PI) / 180)));
-      const dist = Math.hypot(dx, ay);
-      batAng = (Math.atan2(Math.abs(ay), dx) * 180) / Math.PI;
-      this._addWire('bat', `M${bx} ${sy + ay} L${sx - (dx / dist) * hr} ${sy + (ay / dist) * hr}`); // battery -> house
-      this._addWire('gb', L.flip ? `M${gx} ${sy + pTop} L${gx} ${sy + by1}` : `M${gx} ${sy + pBot} L${gx} ${sy + by0}`); // grid -> battery
-      if (hasSB) this._addWire('sb', `M${gx} ${sy + L.sol.t + 62 * u} L${gx} ${sy + by0}`); // solar -> battery
+      const bx = gx + bw / 2; // battery right edge: the wire to the house leaves from here
+      const by = sy + L.batAy;
+      const bH = toHub(bx, by);
+      wireAngles.push(angOf(bx, by));
+      this._addWire('bat', `M${bx} ${by} L${bH[0]} ${bH[1]}`); // battery -> house
+      if (L.gbAdj) {
+        // grid -> battery, straight between the two (past any grid-fed loads hanging on that side)
+        this._addWire('gb', L.pinsBelow ? `M${gx} ${sy + pTop} L${gx} ${sy + by1 + L.batCap}` : `M${gx} ${sy + pBot} L${gx} ${sy + by0}`);
+      } else {
+        this._addWire('gb', viaLane('grid', 'battery'));
+      }
+      if (hasSB) {
+        this._addWire('sb', L.sbAdj ? `M${gx} ${sy + L.sol.t + 62 * u} L${gx} ${sy + by0}` : viaLane('solar', 'battery')); // solar -> battery
+      }
     }
     L.pins.forEach((p) => {
       const y = sy + p.y;
       const key = 'd:' + p.dev.entity;
-      const dir = L.flip ? 1 : -1; // pins sit below the pylon when flipped, above it otherwise
-      const edge = L.flip ? sy + pBot : sy + pTop;
+      const dir = L.pinsBelow ? 1 : -1; // loads hang on the side of the pylon away from the battery
+      const edge = L.pinsBelow ? sy + pBot : sy + pTop;
       if (p.k === 0) {
         this._addWire(key, `M${gx} ${edge} L${gx} ${y - dir * rg}`);
       } else {
@@ -734,56 +835,47 @@ class EnergyHubCard extends HTMLElement {
       }
     });
     if (L.sol && c.solar) {
-      // solar -> house. Straight when that clears the ring; otherwise out to the right of the column, down, and in
-      // through the empty wedge on the left of the ring.
+      // solar -> house. Straight when that clears the ring and the column; otherwise out to the right of the column,
+      // down, and in through the empty wedge on the left of the ring.
       const px = gx + L.sol.w / 2;
       const py = sy + L.sol.t + 40 * u;
-      const dx = sx - px, dy = sy - py, dl = Math.hypot(dx, dy);
-      const qx = sx - (dx / dl) * hr, qy = sy - (dy / dl) * hr;
-      const seg2 = (qx - px) ** 2 + (qy - py) ** 2;
-      const clear = L.items.every((it) => {
-        const cx = sx + it.x, cy = sy + it.y;
-        const t = Math.max(0, Math.min(1, ((cx - px) * (qx - px) + (cy - py) * (qy - py)) / seg2));
-        return Math.hypot(px + (qx - px) * t - cx, py + (qy - py) * t - cy) > r + 12 * u;
-      });
-      if (clear) {
+      const [qx, qy] = toHub(px, py);
+      const segClear = (ax, ay, bx2, by2) => {
+        const seg2 = (bx2 - ax) ** 2 + (by2 - ay) ** 2;
+        const near = (cx, cy) => {
+          const t = Math.max(0, Math.min(1, ((cx - ax) * (bx2 - ax) + (cy - ay) * (by2 - ay)) / seg2));
+          return Math.hypot(ax + (bx2 - ax) * t - cx, ay + (by2 - ay) * t - cy);
+        };
+        const ringOk = L.items.every((it) => near(sx + it.x, sy + it.y) > r + 12 * u);
+        // the column's own blocks below the panel (battery, pylon) must not be cut either
+        const rects = [[gx - pw / 2, sy + pTop, gx + pw / 2, sy + pBot]];
+        if (hasBat) rects.push([gx - bw / 2, sy + by0, gx + bw / 2, sy + by1]);
+        const rectOk = rects.every(([x1, y1, x2, y2]) => {
+          for (let i = 0; i <= 40; i++) {
+            const t = i / 40, x = ax + (bx2 - ax) * t, y = ay + (by2 - ay) * t;
+            if (x > x1 - 6 * u && x < x2 + 6 * u && y > y1 - 6 * u && y < y2 + 6 * u) return false;
+          }
+          return true;
+        });
+        return ringOk && rectOk;
+      };
+      if (segClear(px, py, qx, qy)) {
         this._addWire('sol', `M${px} ${py} L${qx} ${qy}`);
       } else {
         // out to the right of the column (clear of the car charger and its trunk), down, then a shallow run into the house
-        const xb = gx + Math.max(rg, pw / 2, L.flip ? bw / 2 : 0) + (!L.flip && L.pins.length > 1 ? 34 : 18) * u; // clear of the loads' trunk
+        const xb = gx + Math.max(rg, pw / 2, hasBat ? bw / 2 : 0) + (!L.pinsBelow && L.pins.length > 1 ? 34 : 18) * u;
         const run = (deg) => {
           const yt = sy - Math.abs(sx - xb) * Math.tan((deg * Math.PI) / 180); // where the shallow run starts
-          const d = Math.hypot(sx - xb, sy - yt);
-          const H = [sx - ((sx - xb) / d) * hr, sy - ((sy - yt) / d) * hr];
-          return { yt, H };
+          return { yt, H: toHub(xb, yt) };
         };
-        const free = (yt, H) => {
-          const seg2 = (H[0] - xb) ** 2 + (H[1] - yt) ** 2;
-          return L.items.every((it) => {
-            const cx = sx + it.x, cy = sy + it.y;
-            const t = Math.max(0, Math.min(1, ((cx - xb) * (H[0] - xb) + (cy - yt) * (H[1] - yt)) / seg2));
-            return Math.hypot(xb + (H[0] - xb) * t - cx, yt + (H[1] - yt) * t - cy) > r + 12 * u;
-          });
-        };
-        // the run into the house must stay steeper than the battery wire so the two never cross
-        const minDeg = L.flip ? batAng + 8 : 14;
+        // the run into the house must stay steeper than any column wire coming down into the hub, so they never cross
+        const minDeg = Math.max(14, ...wireAngles.filter((a) => a > 0).map((a) => a + 8));
         let pick = run(Math.max(minDeg, 40));
-        for (let deg = 42; deg >= minDeg; deg -= 2) {
+        for (let deg = Math.max(42, minDeg); deg >= minDeg; deg -= 2) {
           pick = run(deg);
-          if (free(pick.yt, pick.H)) break;
+          if (segClear(xb, pick.yt, pick.H[0], pick.H[1])) break;
         }
-        const pts = [[px, py], [xb, py], [xb, pick.yt], pick.H];
-        const rr = 18 * u;
-        let d = `M${pts[0][0]} ${pts[0][1]}`;
-        for (let i = 1; i < pts.length - 1; i++) {
-          const [p0, p1, p2] = [pts[i - 1], pts[i], pts[i + 1]];
-          const l1 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]), l2 = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
-          const k1 = Math.min(rr, l1 / 2), k2 = Math.min(rr, l2 / 2);
-          d += ` L${p1[0] + ((p0[0] - p1[0]) / l1) * k1} ${p1[1] + ((p0[1] - p1[1]) / l1) * k1}`;
-          d += ` Q${p1[0]} ${p1[1]} ${p1[0] + ((p2[0] - p1[0]) / l2) * k2} ${p1[1] + ((p2[1] - p1[1]) / l2) * k2}`;
-        }
-        d += ` L${pts[pts.length - 1][0]} ${pts[pts.length - 1][1]}`;
-        this._addWire('sol', d);
+        this._addWire('sol', rounded([[px, py], [xb, py], [xb, pick.yt], pick.H], 18 * u));
       }
     }
     L.trunks.forEach((t) => {
@@ -811,7 +903,7 @@ class EnergyHubCard extends HTMLElement {
 
     // ---- nodes
     this._addNode('home', sx, sy, hr * 2, { icon: 'mdi:home', color: col.grid, home: true, colors: col });
-    this._addNode('grid', gx, sy, pw, {
+    this._addNode('grid', gx, sy + L.gy, pw, {
       pylon: true, box: { l: gx - pw / 2, t: sy + pTop, w: pw, h: pBot - pTop }, color: col.grid, entity: c.grid,
     });
     if (hasBat) {
@@ -821,19 +913,17 @@ class EnergyHubCard extends HTMLElement {
       this._addNode('sol', gx, sy + L.sol.t + L.sol.h / 2, L.sol.w, {
         solar: true, box: { l: gx - L.sol.w / 2, t: sy + L.sol.t, w: L.sol.w, h: L.sol.h }, color: col.solar, entity: c.solar || c.solar_battery,
       });
-      // one reading above each cable: the house cable leaves the right of the panel, the battery cable runs down to the battery
+      const under = { l: gx - L.sol.w / 2, t: sy + L.sol.t + L.sol.h + 4 * u, w: L.sol.w, h: 34 * u };
+      // one reading per cable: "to house" sits right of the panel above its cable when solar_battery is set, otherwise
+      // centred under the panel; "to battery" sits beside a straight cable down, or under the panel when it uses the lane
       if (c.solar) {
-        // flipped layout: above the house cable, right of the panel; normal layout: centred under the panel
-        const box = L.flip
-          ? { l: gx + L.sol.w / 2 + 6 * u, t: sy + L.sol.t + 2 * u, w: 78 * u, h: 34 * u }
-          : { l: gx - L.sol.w / 2, t: sy + L.sol.t + L.sol.h + 4 * u, w: L.sol.w, h: 34 * u };
-        this._addNode('solh', 0, 0, 0, { rd: true, ctr: !L.flip, box, color: col.solar, entity: c.solar });
+        const box = hasSB ? { l: gx + L.sol.w / 2 + 6 * u, t: sy + L.sol.t + 2 * u, w: 78 * u, h: 34 * u } : under;
+        this._addNode('solh', 0, 0, 0, { rd: true, ctr: !hasSB, box, color: col.solar, entity: c.solar });
       }
       if (hasSB) {
         const midY = (sy + L.sol.t + 62 * u + sy + by0) / 2;
-        this._addNode('solb', 0, 0, 0, {
-          rd: true, box: { l: gx + 8 * u, t: midY - 17 * u, w: 62 * u, h: 34 * u }, color: col.solar, entity: c.solar_battery,
-        });
+        const box = L.sbAdj ? { l: gx + 8 * u, t: midY - 17 * u, w: 62 * u, h: 34 * u } : under;
+        this._addNode('solb', 0, 0, 0, { rd: true, ctr: !L.sbAdj, box, color: col.solar, entity: c.solar_battery });
       }
     }
     L.pins.forEach((p) => {
@@ -981,7 +1071,9 @@ class EnergyHubCard extends HTMLElement {
     el.style.top = t + 'px';
     el.style.width = w + 'px';
     el.style.height = h + 'px';
-    el.style.setProperty('--nh', (10 * u).toFixed(1) + 'px');
+    const cap = !!this._layoutInfo.batCap;
+    el.classList.toggle('cap', cap); // tiny battery: readings underneath, like the pylon and the panel
+    el.style.setProperty('--nh', ((cap ? 6 : 10) * u).toFixed(1) + 'px');
     el.style.setProperty('--bsc', Math.min(1, w / (112 * u)).toFixed(3)); // text shrinks with a smaller battery
     el.title = this._t('battery');
     // while charging the whole fill is `charge_shimmer` (purple); the shimmer bands sweeping through it are a lighter tint of it
@@ -1243,7 +1335,7 @@ const EHC_EDITOR_SCHEMA = [
       { name: 'battery_discharge', selector: EHC_ENT },
       { name: 'battery_soc', selector: EHC_ENT },
       { name: 'inverter_limit', selector: EHC_NUM(500, 100000, 'W', 100) },
-      { name: 'battery_scale', selector: { select: { mode: 'dropdown', options: [{ value: 'small', label: 'Small' }, { value: 'medium', label: 'Medium' }, { value: 'large', label: 'Large' }] } } },
+      { name: 'battery_scale', selector: { select: { mode: 'dropdown', options: [{ value: 'tiny', label: 'Tiny (readings underneath)' }, { value: 'small', label: 'Small' }, { value: 'medium', label: 'Medium' }, { value: 'large', label: 'Large' }] } } },
     ],
   },
   {
@@ -1257,6 +1349,31 @@ const EHC_EDITOR_SCHEMA = [
   {
     type: 'expandable', name: '', title: 'Display and behaviour', expanded: false,
     schema: [
+      {
+        name: 'house_position',
+        selector: {
+          select: {
+            mode: 'dropdown',
+            options: [
+              { value: 'grid', label: 'Level with the grid pylon' },
+              { value: 'auto', label: 'Automatic (shortest card)' },
+            ],
+          },
+        },
+      },
+      {
+        name: 'column_order',
+        selector: {
+          select: {
+            mode: 'dropdown',
+            options: [
+              ['solar,battery,grid', 'Solar, battery, grid'], ['solar,grid,battery', 'Solar, grid, battery'],
+              ['battery,solar,grid', 'Battery, solar, grid'], ['grid,solar,battery', 'Grid, solar, battery'],
+              ['battery,grid,solar', 'Battery, grid, solar'], ['grid,battery,solar', 'Grid, battery, solar'],
+            ].map(([value, label]) => ({ value, label })),
+          },
+        },
+      },
       { name: 'auto_discover', selector: { boolean: {} } },
       { name: 'max_auto', selector: EHC_NUM(0, 19) },
       { name: 'auto_hold', selector: EHC_NUM(0, 3600, 's') },
@@ -1274,13 +1391,13 @@ const EHC_EDITOR_SCHEMA = [
 ];
 const EHC_LABEL_KEYS = ['house', 'grid', 'battery', 'solar', 'to_house', 'to_battery'];
 const EHC_EDITOR_DEFAULTS = {
-  phases: 1, battery_scale: 'large', slot_hold_minutes: 30, grid_invert: false, fuse_rating: 100, inverter_limit: 11000, solar_max_power: 6000, auto_discover: false,
+  phases: 1, battery_scale: 'large', house_position: 'grid', slot_hold_minutes: 30, grid_invert: false, fuse_rating: 100, inverter_limit: 11000, solar_max_power: 6000, auto_discover: false,
   max_auto: 6, auto_hold: 120, hide_below: 5, flow_min: 5, device_glow_max: 2000, speed: 1,
 };
 const EHC_EDITOR_LABELS = {
   title: 'Title', grid: 'Grid power sensor (W)', grid_invert: 'Grid sensor is + for export', fuse_rating: 'Incoming fuse rating',
   grid_current: 'Grid current sensor(s) (A, optional; several = per phase)', phases: 'Grid phases (used when no current sensor)',
-  battery_scale: 'Battery size', slot_hold_minutes: 'Keep an idle device\'s position for',
+  battery_scale: 'Battery size', column_order: 'Left column order, top to bottom (blank = automatic)', house_position: 'House position', slot_hold_minutes: 'Keep an idle device\'s position for',
   label_house: 'House label', label_grid: 'Grid label', label_battery: 'Battery label', label_solar: 'Solar label', label_to_house: '"to house" label', label_to_battery: '"to battery" label', battery_charge: 'Battery charge power (into battery, W)',
   battery_discharge: 'Battery discharge power (out to house, W)', battery_soc: 'Battery state of charge (%)',
   inverter_limit: 'Inverter limit', solar: 'Solar to house (W)', solar_battery: 'Solar direct to battery (W, optional)', solar_max_power: 'Total solar array capacity',
@@ -1368,6 +1485,7 @@ class EnergyHubCardEditor extends HTMLElement {
 
   _sync() {
     const data = { ...EHC_EDITOR_DEFAULTS, ...this._cfg };
+    if (Array.isArray(data.column_order)) data.column_order = data.column_order.join(',');
     if (typeof data.grid_current === 'string') data.grid_current = [data.grid_current];
     EHC_LABEL_KEYS.forEach((k) => (data['label_' + k] = (this._cfg.labels || {})[k] || ''));
     this._main.data = data;

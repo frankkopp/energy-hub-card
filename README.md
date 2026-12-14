@@ -73,7 +73,9 @@ devices:
 | `solar_battery` | | Optional: solar power going straight into the battery (W). Adds a second cable from the panel to the battery |
 | `solar_max_power` | `6000` | Total array capacity (W); the icon is fully lit when `solar` + `solar_battery` reach this |
 | `battery` / `battery_invert` | | Single signed battery sensor fallback |
-| `battery_scale` | `large` | `small` (as wide as a load circle), `medium` or `large` |
+| `battery_scale` | `large` | `tiny` (about the size of the pylon; power and state of charge underneath, like the grid reading), `small` (as wide as a load circle), `medium` or `large` |
+| `house_position` | `grid` | `grid`: the house sits level with the grid pylon. `auto`: the house moves up or down so the card is as short as possible (the grid wire may tilt) |
+| `column_order` | auto | Left column, top to bottom: any order of `solar`, `battery`, `grid` (list or comma-separated). Default `solar, battery, grid` with `solar_battery`, else `solar, grid, battery`. Cables between parts that are not neighbours run down the left of the column |
 | `inverter_limit` | `11000` | W at which the battery outline is fully red (`battery_max_power` still works) |
 | `fuse_rating` | `100` | Incoming fuse (A); pylon turns yellow/amber/red/purple at 30/60/75/85 % |
 | `grid_bands` | | Explicit `[[amps, colour], ...]` overriding the fuse-based bands |
@@ -100,6 +102,14 @@ The house hub is supplied by the grid, the battery and (if configured) solar. Th
 devices and battery charging come straight off the grid. House load = grid - grid-fed loads - battery charge + solar +
 battery discharge. Set the battery charge sensor to the battery's total charge power; anything `solar_battery` supplies
 is taken off the grid share of that charge.
+
+## Layout
+
+By default the house sits level with the grid pylon. With `house_position: auto` the house moves up or down until the
+left column (solar, battery, grid and any grid-fed loads) and the ring of loads overlap best, so the card is as short
+as possible; the grid wire only tilts when that saves height. Either way the column sits far enough left that the grid
+and battery wires stay shallow. `column_order` sets the column's order, and `battery_scale: tiny` shrinks the battery to
+about the size of the pylon.
 
 ## Ring positions and capacity
 
