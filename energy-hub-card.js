@@ -495,7 +495,7 @@ class EnergyHubCard extends HTMLElement {
         if (!id.startsWith('sensor.') || known.has(id)) continue;
         if (st.attributes.device_class !== 'power') continue;
         const fn = (st.attributes.friendly_name || '').toLowerCase();
-        if (ex.some((x) => id.toLowerCase().includes(x) || fn.includes(x))) continue;
+        if (ex.some((x) => (h.states[x] ? x === id : id.toLowerCase().includes(x) || fn.includes(x)))) continue; // a full entity id matches only itself
         found.push({ id, vis: recent(id) });
       }
       found.sort((a, b) => (ehcWatts(h, b.id) || 0) - (ehcWatts(h, a.id) || 0) || (a.id < b.id ? -1 : 1)); // largest first
@@ -1746,6 +1746,7 @@ class EnergyHubCardEditor extends HTMLElement {
     this._hass = h;
     if (this._main) this._main.hass = h;
     (this._rows || []).forEach((r) => (r.form.hass = h));
+    this._discover();
   }
 
   _label = (s) => EHC_EDITOR_LABELS[s.name] || s.title || s.name;
@@ -1762,12 +1763,26 @@ class EnergyHubCardEditor extends HTMLElement {
         button.add{margin-top:4px;border-color:var(--primary-color,#03a9f4);color:var(--primary-color,#03a9f4)}
         button:disabled{opacity:.4;cursor:default}
         .hint{color:var(--secondary-text-color);font-size:.85em;margin:2px 0 6px}
+        details.disc{margin-top:16px;border:1px solid var(--divider-color,#444);border-radius:10px;padding:6px 10px}
+        details.disc summary{cursor:pointer;font-weight:500;padding:4px 0}
+        .flt{box-sizing:border-box;width:100%;margin:6px 0;padding:6px 8px;font:inherit;color:var(--primary-text-color);background:transparent;border:1px solid var(--divider-color,#555);border-radius:8px}
+        .dl{max-height:320px;overflow:auto}
+        .dr{display:flex;align-items:center;gap:10px;padding:4px 0;border-top:1px solid var(--divider-color,#333);cursor:pointer}
+        .dr input{flex:none;width:18px;height:18px}
+        .dr .t{min-width:0;flex:1}.dr .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .dr .i{color:var(--secondary-text-color);font-size:.8em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .dr.off .n{opacity:.55;text-decoration:line-through}
       </style>
       <div class="main"></div>
       <h4>Devices</h4>
       <div class="hint">Listed devices hide automatically when idle unless marked "Always show" or "Fed from the grid". Order sets their colours.</div>
       <div class="devs"></div>
       <button class="add" type="button">+ Add device</button>
+      <details class="disc"><summary>Discovered power sensors</summary>
+        <div class="hint">Used when Auto-discover is on. Untick a sensor to leave it off the dashboard (saved in <code>exclude</code>).</div>
+        <input class="flt" type="search" placeholder="Filter">
+        <div class="dl"></div>
+      </details>
       <div class="hint" style="margin-top:14px">Colours, <code>exclude</code> and other advanced options can be set in the YAML editor.</div>`;
     this._main = document.createElement('ha-form');
     this._main.schema = EHC_EDITOR_SCHEMA;
@@ -1776,6 +1791,9 @@ class EnergyHubCardEditor extends HTMLElement {
     this._main.addEventListener('value-changed', (e) => this._mainChanged(e.detail.value));
     this._root.querySelector('.main').appendChild(this._main);
     this._devsEl = this._root.querySelector('.devs');
+    this._dl = this._root.querySelector('.dl');
+    this._disc = this._root.querySelector('.disc');
+    this._root.querySelector('.flt').addEventListener('input', () => this._discover());
     this._root.querySelector('.add').addEventListener('click', () => {
       this._emit({ ...this._cfg, devices: [...this._devices(), { entity: '' }] });
     });
@@ -1798,6 +1816,71 @@ class EnergyHubCardEditor extends HTMLElement {
       this._rows = devs.map((_, i) => this._makeRow(i, devs.length));
     }
     this._rows.forEach((r, i) => (r.form.data = ehcDevToForm(devs[i])));
+    this._discover();
+  }
+
+  // one row for every power sensor the card could discover, with a tick to keep it on the dashboard
+  _discover() {
+    if (!this._dl || !this._hass) return;
+    const cfg = this._cfg;
+    const st = this._hass.states || {};
+    const known = new Set(
+      [cfg.grid, cfg.solar, cfg.solar_battery, cfg.battery, cfg.battery_charge, cfg.battery_discharge, cfg.battery_soc, ...this._devices().map((d) => (typeof d === 'string' ? d : d && d.entity))].filter(Boolean)
+    );
+    const ex = (Array.isArray(cfg.exclude) ? cfg.exclude : cfg.exclude ? [cfg.exclude] : []).map((x) => String(x).toLowerCase());
+    const q = (this._root.querySelector('.flt').value || '').toLowerCase();
+    const all = Object.entries(st)
+      .filter(([id, s]) => id.startsWith('sensor.') && s.attributes && s.attributes.device_class === 'power' && !known.has(id))
+      .map(([id, s]) => {
+        const name = s.attributes.friendly_name || id;
+        const pat = ex.find((x) => (st[x] ? x === id : id.includes(x) || name.toLowerCase().includes(x))); // same rule as the card
+        return { id, name, pat };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const rows = all.filter((r) => !q || r.id.includes(q) || r.name.toLowerCase().includes(q));
+    const nEx = all.filter((r) => r.pat).length;
+    this._disc.querySelector('summary').textContent = `Discovered power sensors (${all.length}${nEx ? ', ' + nEx + ' excluded' : ''})`;
+    const sig = rows.map((r) => r.id + (r.pat ? '|' + r.pat : '')).join(',');
+    if (sig === this._discSig) return; // only rebuild when something changed, so a click is never interrupted
+    this._discSig = sig;
+    this._dl.textContent = '';
+    if (!rows.length) {
+      const e = document.createElement('div');
+      e.className = 'hint';
+      e.textContent = all.length ? 'No match.' : 'No power sensors found.';
+      this._dl.appendChild(e);
+      return;
+    }
+    rows.slice(0, 300).forEach((r) => {
+      const el = document.createElement('label');
+      el.className = 'dr' + (r.pat ? ' off' : '');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = !r.pat;
+      const viaPattern = r.pat && r.pat !== r.id; // excluded by a text pattern in the YAML: edit it there
+      cb.disabled = !!viaPattern;
+      const t = document.createElement('div');
+      t.className = 't';
+      t.innerHTML = '<div class="n"></div><div class="i"></div>';
+      t.querySelector('.n').textContent = r.name;
+      t.querySelector('.i').textContent = r.id + (viaPattern ? ` · excluded by "${r.pat}" in YAML` : '');
+      el.append(cb, t);
+      cb.addEventListener('change', () => {
+        const cur = (Array.isArray(this._cfg.exclude) ? this._cfg.exclude : this._cfg.exclude ? [this._cfg.exclude] : []).filter((x) => String(x).toLowerCase() !== r.id);
+        if (!cb.checked) cur.push(r.id);
+        const out = { ...this._cfg };
+        if (cur.length) out.exclude = cur;
+        else delete out.exclude;
+        this._emit(out);
+      });
+      this._dl.appendChild(el);
+    });
+    if (rows.length > 300) {
+      const e = document.createElement('div');
+      e.className = 'hint';
+      e.textContent = `Showing 300 of ${rows.length}. Use the filter.`;
+      this._dl.appendChild(e);
+    }
   }
 
   _makeRow(i, n) {

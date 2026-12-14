@@ -32,7 +32,7 @@ See [`example-dashboard.yaml`](example-dashboard.yaml) for a fuller, commented c
 ## Configuring
 
 Add the card from the dashboard editor and use the visual editor for sensors, solar, battery limits and the device list
-(add, remove, reorder, mark as grid-fed or always-shown). Colours and `exclude` are YAML-only.
+(add, remove, reorder, mark as grid-fed or always-shown). The editor also lists every power sensor the card could discover, with a tick to keep each one on the dashboard. Colours are YAML-only.
 
 ## Example
 
@@ -80,7 +80,7 @@ devices:
 | `device_glow_max` | `2000` | W at which a device's glow is strongest |
 | `devices` | `[]` | Entity ids or `{entity, name, icon, color, source: grid, always_show}` |
 | `auto_discover` | `false` | Also show power-class sensors that are drawing power |
-| `exclude` / `max_auto` | `[]` / `6` | Filters for auto discovery |
+| `exclude` / `max_auto` | `[]` / `6` | Filters for auto discovery. An `exclude` entry that is a full entity id (what the editor writes) matches only that sensor; any other text matches part of an entity id or name. `max_auto` limits discovered loads |
 | `auto_hold` | `120` | Seconds a ring device stays visible after going idle |
 | `slot_hold_minutes` | `30` | Minutes an idle ring device keeps its position. After that its spot is released and the others close up (same order, same colours) |
 | `labels` | | Override text: `house`, `grid`, `battery`, `solar`, `to_house`, `to_battery`. Defaults follow the Home Assistant language (en, fr, de, es, nl, it, pt; machine-written) |
