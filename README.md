@@ -86,10 +86,25 @@ devices:
 | `labels` | | Override text: `house`, `grid`, `battery`, `solar`, `to_house`, `to_battery`. Defaults follow the Home Assistant language (en, fr, de, es, nl, it, pt; machine-written) |
 | `hide_below` | `5` | Ring loads only: W below which a load counts as idle (its wire stops and it auto-hides) |
 | `flow_min` | `5` | W below which the grid, battery and solar wires and readouts count as idle |
+| `grouping` | `false` | Gather loads into groups by area or label. Each group is one node showing the combined power; click it to see its members |
+| `group_by` | `area` | `area` (the entity's area, else its device's) or `label` (several labels: the first alphabetically, or the first listed in `group_labels`) |
+| `group_labels` | | With `group_by: label`, only use these labels (ids or names) |
+| `group_expand` | `popup` | `popup`: a panel over the card lists every member. `inline`: the members appear as nodes wired to the group |
+| `group_timeout` | `20` | Seconds before an opened group closes itself. `0` keeps it open until you click the group (or the dimmed background) again |
+| `group_ungrouped` | `ring` | Loads with no area or label: `ring` leaves them as they are, `other` collects them into an "Other" group |
+| `group_min` | `2` | A group needs at least this many loads, otherwise they stay individual |
 | `speed` / `pulse_spacing` | `1` / `26` | Pulse speed multiplier / spacing (px) |
 | `colors` | | `grid`, `battery`, `solar`, `charge_shimmer`, `battery_fill` |
 
 Devices not marked `source: grid` or `always_show` hide automatically when idle.
+
+## Groups
+
+With `grouping: true` loads are collected by Home Assistant area (default) or label. A group node has a double border and a
+count badge; its reading is the sum of its members. Click it to open the members: with `group_expand: popup` a panel lists
+all of them (idle ones dimmed), with `inline` they fan out around the group, wired to it. A thin bar across the top shows the
+time left before it closes itself (`group_timeout`); hovering or clicking a member restarts it. Grid-fed (`source: grid`)
+loads are never grouped. A group is shown while any member is active and keeps its ring position like any other load.
 
 ## Licence
 MIT

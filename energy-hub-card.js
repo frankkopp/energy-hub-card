@@ -57,6 +57,8 @@ const ehcCleanName = (n) => {
   return t || n;
 };
 
+const ehcPretty = (id) => String(id).replace(/[_-]+/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase()); // living_room -> Living Room
+
 // names of two or more words go over two lines, split as evenly as possible ("Garage booster" -> "Garage / booster").
 // With maxLines 3, a long 3+ word name may use a third line rather than shrink to unreadable text.
 const ehcSplitLabel = (n, maxLines = 2) => {
@@ -195,13 +197,13 @@ const ehcPylonSvg = () => {
 const c0 = (c) => [c.battery_scale, !!c.solar, !!c.solar_battery].join(','); // config that changes the geometry
 // Built-in label translations, picked from the Home Assistant language (machine-written: override any of them with `labels:`)
 const EHC_I18N = {
-  en: { house: 'House', grid: 'Grid', battery: 'Battery', solar: 'Solar', to_house: 'to house', to_battery: 'to battery' },
-  fr: { house: 'Maison', grid: 'Réseau', battery: 'Batterie', solar: 'Solaire', to_house: 'vers maison', to_battery: 'vers batterie' },
-  de: { house: 'Haus', grid: 'Netz', battery: 'Batterie', solar: 'Solar', to_house: 'zum Haus', to_battery: 'zur Batterie' },
-  es: { house: 'Casa', grid: 'Red', battery: 'Batería', solar: 'Solar', to_house: 'a la casa', to_battery: 'a la batería' },
-  nl: { house: 'Huis', grid: 'Net', battery: 'Batterij', solar: 'Zon', to_house: 'naar huis', to_battery: 'naar batterij' },
-  it: { house: 'Casa', grid: 'Rete', battery: 'Batteria', solar: 'Solare', to_house: 'alla casa', to_battery: 'alla batteria' },
-  pt: { house: 'Casa', grid: 'Rede', battery: 'Bateria', solar: 'Solar', to_house: 'para a casa', to_battery: 'para a bateria' },
+  en: { house: 'House', grid: 'Grid', battery: 'Battery', solar: 'Solar', to_house: 'to house', to_battery: 'to battery', other: 'Other' },
+  fr: { house: 'Maison', grid: 'Réseau', battery: 'Batterie', solar: 'Solaire', to_house: 'vers maison', to_battery: 'vers batterie', other: 'Autres' },
+  de: { house: 'Haus', grid: 'Netz', battery: 'Batterie', solar: 'Solar', to_house: 'zum Haus', to_battery: 'zur Batterie', other: 'Sonstige' },
+  es: { house: 'Casa', grid: 'Red', battery: 'Batería', solar: 'Solar', to_house: 'a la casa', to_battery: 'a la batería', other: 'Otros' },
+  nl: { house: 'Huis', grid: 'Net', battery: 'Batterij', solar: 'Zon', to_house: 'naar huis', to_battery: 'naar batterij', other: 'Overig' },
+  it: { house: 'Casa', grid: 'Rete', battery: 'Batteria', solar: 'Solare', to_house: 'alla casa', to_battery: 'alla batteria', other: 'Altro' },
+  pt: { house: 'Casa', grid: 'Rede', battery: 'Bateria', solar: 'Solar', to_house: 'para a casa', to_battery: 'para a bateria', other: 'Outros' },
 };
 const EHC_RING_MAX = 19; // 7 inner + 12 outer positions
 const EHC_BATTERY_SIZES = { small: [76, 125], medium: [94, 154], large: [112, 184] }; // px at full scale
@@ -215,6 +217,11 @@ class EnergyHubCard extends HTMLElement {
     this._avg = new Map();
     this._wires = new Map();
     this._nodes = new Map();
+    this._grp = new Map(); // group id -> member entity ids
+    this._grpDev = new Map(); // group id -> its current device object
+    this._always = new Set();
+    this._open = null; // id of the group whose members are showing
+    this._xKeys = [];
     this._tickBound = this._tick.bind(this);
     this._key = '';
     // shadow DOM keeps the card's CSS isolated from theme / other-card styles (e.g. a global `.val` rule)
@@ -231,6 +238,13 @@ class EnergyHubCard extends HTMLElement {
       grid_invert: false, // true if your grid sensor is + for export
       battery_invert: false, // only used with the single signed `battery` fallback sensor
       devices: [],
+      grouping: false, // true: gather loads into groups (by area or label); click a group to see its members
+      group_by: 'area', // area | label
+      group_labels: [], // group_by label: only use these labels (ids or names); empty = any label
+      group_expand: 'popup', // popup | inline
+      group_timeout: 20, // s before an opened group closes itself (0 = stays open until clicked again)
+      group_ungrouped: 'ring', // ring: loads with no group stay as they are | other: they are collected into an "Other" group
+      group_min: 2, // a group needs at least this many loads, otherwise they stay individual
       auto_discover: false,
       auto_hold: 120, // seconds a ring device stays visible after it stops drawing
       exclude: [],
@@ -250,6 +264,7 @@ class EnergyHubCard extends HTMLElement {
     };
     this._key = '';
     this._slots = [];
+    this._close();
     if (this._stage) {
       const t = this._root.querySelector('.title');
       t.textContent = this._c.title || '';
@@ -307,6 +322,8 @@ class EnergyHubCard extends HTMLElement {
   }
 
   disconnectedCallback() {
+    clearTimeout(this._openT);
+    this._open = null;
     if (this._ro) this._ro.disconnect();
     cancelAnimationFrame(this._raf);
     this._raf = 0;
@@ -381,6 +398,34 @@ class EnergyHubCard extends HTMLElement {
                      gap:2px;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.7),0 0 2px rgba(0,0,0,.45);pointer-events:none;padding-top:6%}
           .batt .pct{font-size:calc(var(--fsz,12.5px) * 2.7 * var(--bsc,1));font-weight:700;line-height:1;white-space:nowrap}
           .batt .kw{font-size:calc(var(--fsz,12.5px) * 1.45 * var(--bsc,1));font-weight:700;line-height:1.1;white-space:nowrap}
+          .node.grp{border-style:double;border-width:4px}
+          .node .bdg{position:absolute;right:-6px;top:-6px;min-width:18px;height:18px;padding:0 4px;box-sizing:border-box;border-radius:9px;
+                     background:var(--c);color:#fff;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;line-height:1;
+                     text-shadow:0 1px 2px rgba(0,0,0,.5);pointer-events:none}
+          .node.xn,.node.grp.open{z-index:6}
+          .scrim{position:absolute;inset:0;z-index:5;background:rgba(0,0,0,.4);border-radius:12px;display:flex;align-items:center;justify-content:center;
+                 animation:ehc-fade .18s ease-out}
+          .scrim .bar{position:absolute;left:0;top:0;height:3px;width:100%;background:var(--c);transform-origin:left;border-radius:2px;
+                      animation:ehc-bar var(--dur,20s) linear forwards}
+          .scrim.hold .bar{display:none}
+          .scrim > svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+          .pop{position:relative;z-index:1;box-sizing:border-box;width:min(92%,440px);max-height:92%;overflow:auto;padding:10px 12px 12px;
+               background:var(--ha-card-background,var(--card-background-color,#1c1c1c));border:2px solid var(--c);border-radius:16px;
+               box-shadow:0 8px 28px rgba(0,0,0,.45),0 0 18px -4px var(--c)}
+          .pop .ph{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+          .pop .ph ha-icon{--mdc-icon-size:22px;color:var(--c);display:flex}
+          .pop .pt{font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+          .pop .pv{font-weight:700;color:var(--primary-text-color);white-space:nowrap}
+          .pop .px{font:inherit;line-height:1;cursor:pointer;border:1px solid var(--divider-color,#555);background:transparent;color:var(--primary-text-color);border-radius:50%;width:26px;height:26px;padding:0}
+          .pop .pg{display:grid;grid-template-columns:repeat(auto-fill,minmax(80px,1fr));gap:10px}
+          .pn{box-sizing:border-box;width:76px;height:76px;justify-self:center;border-radius:50%;border:3px solid var(--c);display:flex;flex-direction:column;
+              align-items:center;justify-content:center;text-align:center;cursor:pointer;line-height:1.15;transition:opacity .5s,box-shadow .5s}
+          .pn.idle{opacity:.5}
+          .pn.on{box-shadow:0 0 var(--ng,14px) var(--ngs,-2px) var(--c)}
+          .pn .val{font-size:12.5px;font-weight:600;color:var(--primary-text-color);white-space:nowrap}
+          .pn .nm{font-size:9.5px;color:var(--secondary-text-color);max-width:62px;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
+          @keyframes ehc-fade{from{opacity:0}to{opacity:1}}
+          @keyframes ehc-bar{from{transform:scaleX(1)}to{transform:scaleX(0)}}
           .stage.nofx .node,.stage.nofx .node *,.stage.nofx .batt,.stage.nofx .batt *{transition:none!important}
           @keyframes ehc-rise{from{transform:translateY(100%)}to{transform:translateY(-100%)}}
           @keyframes ehc-pulse{0%,100%{opacity:.5;transform:translateX(-50%) scale(.92)}50%{opacity:1;transform:translateX(-50%) scale(1.05)}}
@@ -426,7 +471,6 @@ class EnergyHubCard extends HTMLElement {
   _collectDevices(h) {
     const c = this._c;
     const thr = c.hide_below;
-    const list = [];
     const known = new Set([c.grid, c.solar, c.solar_battery, c.battery, c.battery_charge, c.battery_discharge, c.battery_soc].filter(Boolean));
     const now = Date.now();
     // a ring device stays visible while it is drawing power, and for `auto_hold` seconds afterwards
@@ -436,11 +480,13 @@ class EnergyHubCard extends HTMLElement {
       const seen = this._sticky.get(id);
       return !!seen && now - seen < c.auto_hold * 1000;
     };
+    // candidates: every configured device, plus (auto_discover) every power sensor. `vis` says whether it is on show right now.
+    const cands = [];
     (c.devices || []).forEach((d) => {
       d = typeof d === 'string' ? { entity: d } : d;
       known.add(d.entity);
       // grid-fed loads (the car) and `always_show` devices never hide; everything else auto-hides when idle
-      if (d.source === 'grid' || d.always_show || recent(d.entity)) list.push({ ...d });
+      cands.push({ d: { ...d }, vis: d.source === 'grid' || !!d.always_show || recent(d.entity) });
     });
     if (c.auto_discover) {
       const ex = (c.exclude || []).map((s) => s.toLowerCase());
@@ -450,10 +496,26 @@ class EnergyHubCard extends HTMLElement {
         if (st.attributes.device_class !== 'power') continue;
         const fn = (st.attributes.friendly_name || '').toLowerCase();
         if (ex.some((x) => id.toLowerCase().includes(x) || fn.includes(x))) continue;
-        if (recent(id)) found.push(id);
+        found.push({ id, vis: recent(id) });
       }
-      found.sort((a, b) => (ehcWatts(h, b) || 0) - (ehcWatts(h, a) || 0) || (a < b ? -1 : 1)); // largest first
-      found.slice(0, c.max_auto).forEach((id) => list.push({ entity: id }));
+      found.sort((a, b) => (ehcWatts(h, b.id) || 0) - (ehcWatts(h, a.id) || 0) || (a.id < b.id ? -1 : 1)); // largest first
+      // without grouping only the active ones matter; with it the idle ones are kept so a group can list all its members
+      found.forEach((f) => cands.push({ d: { entity: f.id }, vis: f.vis, auto: true }));
+    }
+    // loads that are not in a group: discovered ones are limited to `max_auto`
+    let nAuto = 0;
+    const keep = (x) => {
+      if (!x.vis) return false;
+      if (x.auto && ++nAuto > c.max_auto) return false;
+      return true;
+    };
+    let list;
+    this._grp = new Map();
+    this._always = new Set();
+    if (c.grouping) {
+      list = this._group(h, cands, keep);
+    } else {
+      list = cands.filter(keep).map((x) => x.d);
     }
     // each entity keeps its colour for the life of the card: configured devices take their position in the config,
     // discovered ones the next free slot the first time they appear, so others appearing/hiding never recolours them
@@ -466,16 +528,97 @@ class EnergyHubCard extends HTMLElement {
     list.forEach((d) => {
       if (!this._colIdx.has(d.entity)) this._colIdx.set(d.entity, nxt++);
     });
-    return list.map((d) => {
+    const out = list.map((d) => {
       const st = h.states[d.entity];
+      const color = d.color || EHC_PALETTE[this._colIdx.get(d.entity) % EHC_PALETTE.length];
+      if (d.isGroup) {
+        return {
+          entity: d.entity, name: d.name, icon: d.icon, color, pin: false, isGroup: true,
+          members: d.members.map((m) => ({
+            entity: m.entity,
+            name: m.name || ehcCleanName(h.states[m.entity]?.attributes.friendly_name) || m.entity,
+          })),
+        };
+      }
       return {
         entity: d.entity,
         name: d.name || ehcCleanName(st?.attributes.friendly_name) || d.entity,
         icon: d.icon || st?.attributes.icon || 'mdi:flash',
-        color: d.color || EHC_PALETTE[this._colIdx.get(d.entity) % EHC_PALETTE.length],
+        color,
         pin: d.source === 'grid',
       };
     });
+    this._grpDev = new Map(out.filter((d) => d.isGroup).map((d) => [d.entity, d]));
+    return out;
+  }
+
+  // Which group (if any) a load belongs to: its area (the entity's own, else its device's) or one of its labels.
+  _groupOf(h, id) {
+    const c = this._c;
+    const e = h.entities && h.entities[id];
+    if (c.group_by === 'label') {
+      const want = (Array.isArray(c.group_labels) ? c.group_labels : []).map((x) => String(x).toLowerCase());
+      const found = ((e && e.labels) || []).map((l) => {
+        const lab = h.labels && h.labels[l];
+        return { id: l, name: (lab && lab.name) || ehcPretty(l), icon: lab && lab.icon };
+      });
+      let pool = found;
+      if (want.length) {
+        pool = found.filter((l) => want.includes(l.id.toLowerCase()) || want.includes(l.name.toLowerCase()));
+        pool.sort((a, b) => want.findIndex((x) => x === a.id.toLowerCase() || x === a.name.toLowerCase()) - want.findIndex((x) => x === b.id.toLowerCase() || x === b.name.toLowerCase()));
+      } else {
+        pool.sort((a, b) => a.name.localeCompare(b.name)); // several labels: the first alphabetically
+      }
+      const l = pool[0];
+      return l ? { key: 'g:label:' + l.id, name: l.name, icon: l.icon || 'mdi:label' } : null;
+    }
+    const dev = e && e.device_id && h.devices && h.devices[e.device_id];
+    const aid = (e && e.area_id) || (dev && dev.area_id);
+    if (!aid) return null;
+    const a = h.areas && h.areas[aid];
+    return { key: 'g:area:' + aid, name: (a && a.name) || ehcPretty(aid), icon: (a && a.icon) || 'mdi:floor-plan' };
+  }
+
+  // Turns the candidate loads into what goes on the ring: group nodes plus the loads left over.
+  _group(h, cands, keep) {
+    const c = this._c;
+    const buckets = new Map();
+    const solo = [];
+    cands.forEach((x) => {
+      if (x.d.source === 'grid') return solo.push(x); // grid-fed loads stay beside the pylon
+      const g = this._groupOf(h, x.d.entity);
+      if (!g) return solo.push(x);
+      if (!buckets.has(g.key)) buckets.set(g.key, { ...g, items: [] });
+      buckets.get(g.key).items.push(x);
+    });
+    const min = Math.max(1, Number(c.group_min) || 1);
+    buckets.forEach((b, k) => {
+      if (b.items.length < min) {
+        solo.push(...b.items);
+        buckets.delete(k);
+      }
+    });
+    if (c.group_ungrouped === 'other') {
+      const rest = solo.filter((x) => x.d.source !== 'grid');
+      if (rest.length >= min) {
+        buckets.set('g:other', { key: 'g:other', name: this._t('other'), icon: 'mdi:dots-horizontal-circle', items: rest });
+        rest.forEach((x) => solo.splice(solo.indexOf(x), 1));
+      }
+    }
+    const out = solo.filter(keep).map((x) => x.d);
+    buckets.forEach((b) => {
+      b.items.sort((x, y) => (ehcWatts(h, y.d.entity) || 0) - (ehcWatts(h, x.d.entity) || 0));
+      this._grp.set(b.key, b.items.map((x) => x.d.entity));
+      if (b.items.some((x) => x.d.always_show)) this._always.add(b.key);
+      if (b.items.some((x) => x.vis)) out.push({ entity: b.key, isGroup: true, name: b.name, icon: b.icon, members: b.items.map((x) => x.d) });
+    });
+    return out;
+  }
+
+  // power of a ring entry: a group is the sum of its members
+  _w(h, id) {
+    const m = this._grp.get(id);
+    return m ? m.reduce((a, e) => a + Math.max(0, ehcWatts(h, e) || 0), 0) : ehcWatts(h, id);
   }
 
   // ------------------------------------------------------------- update
@@ -512,12 +655,12 @@ class EnergyHubCard extends HTMLElement {
     const k = 1 - Math.exp(-dt / 300);
     const ids = new Set([...byId.keys(), ...slots.filter(Boolean).map((s) => s.id)]);
     ids.forEach((id) => {
-      const w = ehcWatts(h, id) || 0;
+      const w = this._w(h, id) || 0;
       const prev = this._avg.has(id) ? this._avg.get(id) : w;
       this._avg.set(id, prev + (w - prev) * k);
     });
     const avg = (id) => this._avg.get(id) || 0;
-    const always = new Set((c.devices || []).filter((d) => d && d.always_show).map((d) => d.entity));
+    const always = new Set([...(c.devices || []).filter((d) => d && d.always_show).map((d) => d.entity), ...this._always]);
     slots.forEach((s) => {
       if (s && byId.has(s.id)) s.seen = now;
     });
@@ -684,6 +827,8 @@ class EnergyHubCard extends HTMLElement {
     const sx = L.ox + Math.max(0, (W - L.needW) / 2); // hub x
     const sy = L.oy; // hub y
     const gx = sx + xc;
+    L.hx = sx;
+    L.hy = sy;
 
     this._gw.textContent = '';
     this._gd.textContent = '';
@@ -693,6 +838,9 @@ class EnergyHubCard extends HTMLElement {
       this._battEl.remove();
       this._battEl = null;
     }
+    this._stage.querySelectorAll('.scrim').forEach((n) => n.remove());
+    this._scrim = null;
+    this._xKeys = [];
     this._wires.clear();
     this._nodes.clear();
     this._layoutInfo = L;
@@ -842,10 +990,12 @@ class EnergyHubCard extends HTMLElement {
       });
     });
     L.items.forEach((it) => {
-      this._addNode('d:' + it.dev.entity, sx + it.x, sy + it.y, D, {
-        noIcon: true, color: it.dev.color, entity: it.dev.entity, label: it.dev.name,
-      });
+      const g = it.dev.isGroup;
+      this._addNode('d:' + it.dev.entity, sx + it.x, sy + it.y, D, g
+        ? { icon: it.dev.icon, dropIconWhenSmall: true, grp: true, badge: it.dev.members.length, color: it.dev.color, label: it.dev.name, onClick: () => this._toggle(it.dev.entity) }
+        : { noIcon: true, color: it.dev.color, entity: it.dev.entity, label: it.dev.name });
     });
+    if (this._open) this._expand(); // a rebuild (resize, a device appearing) keeps an open group open
 
     // freshly built nodes take their first values without fading in
     this._stage.classList.add('nofx');
@@ -887,7 +1037,7 @@ class EnergyHubCard extends HTMLElement {
   _addNode(key, x, y, size, o) {
     const box = o.box || { l: x - size / 2, t: y - size / 2, w: size, h: size };
     const el = document.createElement('div');
-    el.className = 'node idle' + (o.home ? ' home' : '') + (o.pylon ? ' pylon' : '') + (o.solar ? ' solar' : '') + (o.rd ? ' rd' : '') + (o.ctr ? ' ctr' : '');
+    el.className = 'node idle' + (o.home ? ' home' : '') + (o.pylon ? ' pylon' : '') + (o.solar ? ' solar' : '') + (o.rd ? ' rd' : '') + (o.ctr ? ' ctr' : '') + (o.grp ? ' grp' : '') + (o.xn ? ' xn' : '');
     el.style.cssText = `left:${box.l}px;top:${box.t}px;width:${box.w}px;height:${box.h}px;--c:${o.color}`;
     el.innerHTML =
       '<div class="top"></div><ha-icon></ha-icon><div class="val"></div><div class="val2"></div><div class="sub"></div><div class="nm"></div>';
@@ -945,7 +1095,16 @@ class EnergyHubCard extends HTMLElement {
       nm.style.maxWidth = Math.round(size * 0.8) + 'px';
       el.title = o.label;
     }
-    if (o.entity) {
+    let badge = null;
+    if (o.badge != null) {
+      badge = document.createElement('div');
+      badge.className = 'bdg';
+      badge.textContent = o.badge;
+      el.appendChild(badge);
+    }
+    if (o.onClick) {
+      el.addEventListener('click', o.onClick);
+    } else if (o.entity) {
       el.addEventListener('click', () =>
         this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: o.entity } }))
       );
@@ -953,7 +1112,7 @@ class EnergyHubCard extends HTMLElement {
     this._stage.appendChild(el);
     this._nodes.set(key, {
       el, icon, val: el.querySelector('.val'), val2: el.querySelector('.val2'),
-      top: el.querySelector('.top'), sub: el.querySelector('.sub'), segs,
+      top: el.querySelector('.top'), sub: el.querySelector('.sub'), segs, badge,
     });
   }
 
@@ -1021,7 +1180,7 @@ class EnergyHubCard extends HTMLElement {
 
     const S = c.solar ? Math.max(0, ehcWatts(h, c.solar) || 0) : 0; // solar -> house
     const SB = c.solar_battery && hasBat ? Math.max(0, ehcWatts(h, c.solar_battery) || 0) : 0; // solar -> battery, direct
-    const ws = devs.map((d) => Math.max(0, ehcWatts(h, d.entity) || 0));
+    const ws = devs.map((d) => Math.max(0, this._w(h, d.entity) || 0));
     const pinned = devs.reduce((a, d, i) => a + (d.pin ? ws[i] : 0), 0);
 
     // grid power is split: pinned loads and battery charging come straight off the grid;
@@ -1128,7 +1287,252 @@ class EnergyHubCard extends HTMLElement {
     devs.forEach((d, i) => {
       // background glow grows with power up to `device_glow_max`
       const f = Math.min(1, ws[i] / (c.device_glow_max > 0 ? c.device_glow_max : 2000));
-      this._node('d:' + d.entity, { val: ehcFmt(ws[i]), active: ws[i] >= dthr, glow: d.pin ? null : { blur: 4 + 30 * f, spread: -2 + 6 * f } });
+      this._node('d:' + d.entity, { val: ehcFmt(ws[i]), active: ws[i] >= dthr, glow: d.pin ? null : { blur: 4 + 30 * f, spread: -2 + 6 * f }, badge: d.isGroup ? d.members.length : undefined });
+    });
+    this._mix = mix;
+    this._dthr = dthr;
+    this._syncExpansion();
+    this._applyExpansion(h, mix, dthr);
+  }
+
+  // ------------------------------------------------------- group expansion
+  _toggle(key) {
+    if (this._open === key) return this._close();
+    this._open = key;
+    this._arm();
+    this._expand();
+    if (this._open && this._mix) this._applyExpansion(this._hass, this._mix, this._dthr); // show values straight away
+  }
+
+  _close() {
+    clearTimeout(this._openT);
+    this._open = null;
+    this._collapse();
+  }
+
+  // (re)starts the self-close countdown and its progress bar
+  _arm() {
+    clearTimeout(this._openT);
+    this._armT = Date.now();
+    const s = Number(this._c.group_timeout);
+    if (this._scrim) {
+      const bar = this._scrim.querySelector('.bar');
+      if (bar) {
+        bar.style.animation = 'none';
+        void bar.offsetWidth;
+        bar.style.animation = '';
+        bar.style.animationDelay = '';
+      }
+    }
+    if (s > 0) this._openT = setTimeout(() => this._close(), s * 1000);
+  }
+
+  // moving over an open group keeps it open (re-arms at most once a second and a half)
+  _touch() {
+    if (this._open && Date.now() - (this._armT || 0) > 1500) this._arm();
+  }
+
+  _collapse() {
+    this._xKeys.forEach((k) => {
+      const n = this._nodes.get(k);
+      if (n) n.el.remove();
+      this._nodes.delete(k);
+      this._wires.delete(k);
+    });
+    this._xKeys = [];
+    this._xRows = null;
+    this._xHead = null;
+    this._xSig = '';
+    if (this._scrim) {
+      this._scrim.remove();
+      this._scrim = null;
+    }
+    if (this._root) this._root.querySelectorAll('.node.grp.open').forEach((n) => n.classList.remove('open'));
+  }
+
+  _expand() {
+    this._collapse();
+    const key = this._open;
+    const dev = key && this._grpDev.get(key);
+    const L = this._layoutInfo;
+    const it = L && L.items.find((i) => i.dev.entity === key);
+    const node = this._nodes.get('d:' + key);
+    if (!dev || !it || !node) {
+      this._open = null;
+      return;
+    }
+    const h = this._hass;
+    const members = dev.members.slice().sort((a, b) => (ehcWatts(h, b.entity) || 0) - (ehcWatts(h, a.entity) || 0));
+    this._xSig = dev.members.map((m) => m.entity).sort().join(',');
+    const secs = Number(this._c.group_timeout);
+    const scrim = document.createElement('div');
+    scrim.className = 'scrim' + (secs > 0 ? '' : ' hold');
+    scrim.style.setProperty('--c', dev.color);
+    scrim.style.setProperty('--dur', secs + 's');
+    scrim.innerHTML = '<div class="bar"></div>';
+    if (secs > 0) scrim.querySelector('.bar').style.animationDelay = '-' + ((Date.now() - (this._armT || Date.now())) / 1000).toFixed(2) + 's';
+    scrim.addEventListener('click', (e) => {
+      if (e.target === scrim) this._close();
+    });
+    this._stage.appendChild(scrim);
+    this._scrim = scrim;
+    node.el.classList.add('open');
+    if (this._c.group_expand === 'inline') this._expandInline(dev, it, members, scrim);
+    else this._expandPopup(dev, members, scrim);
+  }
+
+  _moreInfo(entityId) {
+    this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId } }));
+  }
+
+  // pop-up: a panel over the card listing every member
+  _expandPopup(dev, members, scrim) {
+    const pop = document.createElement('div');
+    pop.className = 'pop';
+    pop.innerHTML =
+      '<div class="ph"><ha-icon></ha-icon><span class="pt"></span><span class="pv"></span><button class="px" type="button" aria-label="Close">✕</button></div><div class="pg"></div>';
+    pop.querySelector('ha-icon').setAttribute('icon', dev.icon);
+    pop.querySelector('.pt').textContent = dev.name;
+    pop.querySelector('.px').addEventListener('click', () => this._close());
+    pop.addEventListener('pointermove', () => this._touch());
+    const grid = pop.querySelector('.pg');
+    this._xRows = members.map((m) => {
+      const el = document.createElement('div');
+      el.className = 'pn idle';
+      el.style.setProperty('--c', dev.color);
+      el.innerHTML = '<div class="val"></div><div class="nm"></div>';
+      el.querySelector('.nm').textContent = m.name;
+      el.title = m.name;
+      el.addEventListener('click', () => {
+        this._arm();
+        this._moreInfo(m.entity);
+      });
+      grid.appendChild(el);
+      return { entity: m.entity, el, val: el.querySelector('.val') };
+    });
+    this._xHead = pop.querySelector('.pv');
+    scrim.appendChild(pop);
+  }
+
+  // in place: the members appear as smaller nodes round the group, wired to it
+  _expandInline(dev, it, members, scrim) {
+    const L = this._layoutInfo;
+    const u = L.u;
+    const vb = (this._svg.getAttribute('viewBox') || '0 0 360 400').split(/\s+/).map(Number);
+    const W = vb[2], H = vb[3];
+    const gx = L.hx + it.x, gy = L.hy + it.y;
+    const Dm = Math.max(44, L.D * 0.74);
+    const rm = Dm / 2;
+    const shown = members.slice(0, 12);
+    const n = shown.length;
+    const stepOf = (R) => 2 * Math.asin(Math.min(1, (Dm + 8) / (2 * R)));
+    let Rc = L.r + rm + 14 * u;
+    while ((n - 1) * stepOf(Rc) > 4.9) Rc *= 1.06; // at most about 280 degrees
+    const st = n > 1 ? stepOf(Rc) : 0;
+    const mg = rm + 3;
+    const clamp = (q) => {
+      q.x = Math.max(mg, Math.min(W - mg, q.x));
+      q.y = Math.max(mg, Math.min(H - mg, q.y));
+    };
+    // fan out away from the hub when there is room; otherwise turn the fan towards the space
+    const out = Math.atan2(it.uy, it.ux);
+    let best = null;
+    [0, 40, -40, 80, -80, 120, -120, 180].forEach((off) => {
+      const base = out + (off * Math.PI) / 180;
+      let cost = 0;
+      const pts = shown.map((m, i) => {
+        const a = base + (i - (n - 1) / 2) * st;
+        const q = { x: gx + Rc * Math.cos(a), y: gy + Rc * Math.sin(a) };
+        const x0 = q.x, y0 = q.y;
+        clamp(q);
+        cost += Math.hypot(q.x - x0, q.y - y0);
+        return q;
+      });
+      if (!best || cost < best.cost - 1) best = { cost, pts };
+    });
+    const pts = best.pts;
+    for (let k = 0; k < 60; k++) {
+      let moved = false;
+      for (let i = 0; i < n; i++) {
+        let dx = pts[i].x - gx, dy = pts[i].y - gy, d = Math.hypot(dx, dy) || 1;
+        const need = L.r + rm + 8;
+        if (d < need - 0.5) {
+          pts[i].x = gx + (dx / d) * need;
+          pts[i].y = gy + (dy / d) * need;
+          moved = true;
+        }
+        for (let j = i + 1; j < n; j++) {
+          dx = pts[j].x - pts[i].x;
+          dy = pts[j].y - pts[i].y;
+          d = Math.hypot(dx, dy) || 0.01;
+          if (d < Dm + 6 - 0.5) {
+            const push = (Dm + 6 - d) / 2, ux = dx / d, uy = dy / d;
+            pts[i].x -= ux * push; pts[i].y -= uy * push;
+            pts[j].x += ux * push; pts[j].y += uy * push;
+            moved = true;
+          }
+        }
+        clamp(pts[i]);
+      }
+      if (!moved) break;
+    }
+    // wires live in the scrim's own svg so the dimming does not fade them
+    const svg = document.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.innerHTML = '<g class="gw"></g><g class="gd"></g>';
+    scrim.appendChild(svg);
+    const [ogw, ogd] = [this._gw, this._gd];
+    this._gw = svg.querySelector('.gw');
+    this._gd = svg.querySelector('.gd');
+    shown.forEach((m, i) => {
+      const key = 'x:' + m.entity;
+      const q = pts[i];
+      const dx = q.x - gx, dy = q.y - gy, d = Math.hypot(dx, dy) || 1;
+      const ux = dx / d, uy = dy / d;
+      this._addWire(key, `M${gx + ux * L.r} ${gy + uy * L.r} L${q.x - ux * rm} ${q.y - uy * rm}`);
+      this._addNode(key, q.x, q.y, Dm, { noIcon: true, color: dev.color, entity: m.entity, label: m.name, xn: true });
+      const el = this._nodes.get(key).el;
+      el.addEventListener('click', () => this._arm());
+      el.addEventListener('pointerenter', () => this._touch());
+      this._xKeys.push(key);
+    });
+    this._gw = ogw;
+    this._gd = ogd;
+  }
+
+  // a group whose members changed (or that is no longer on show) is rebuilt or closed
+  _syncExpansion() {
+    if (!this._open) return;
+    const dev = this._grpDev.get(this._open);
+    const L = this._layoutInfo;
+    if (!dev || !L || !L.items.some((i) => i.dev.entity === this._open)) return this._close();
+    if (dev.members.map((m) => m.entity).sort().join(',') !== this._xSig) this._expand();
+  }
+
+  _applyExpansion(h, mix, dthr) {
+    if (!this._open) return;
+    const gmax = this._c.device_glow_max > 0 ? this._c.device_glow_max : 2000;
+    const glow = (w) => {
+      const f = Math.min(1, w / gmax);
+      return { blur: 4 + 30 * f, spread: -2 + 6 * f };
+    };
+    if (this._xRows) {
+      this._xRows.forEach((r) => {
+        const w = Math.max(0, ehcWatts(h, r.entity) || 0);
+        const g = glow(w);
+        r.val.textContent = ehcFmt(w);
+        r.el.classList.toggle('idle', w < dthr);
+        r.el.classList.toggle('on', w >= dthr);
+        r.el.style.setProperty('--ng', g.blur.toFixed(1) + 'px');
+        r.el.style.setProperty('--ngs', g.spread.toFixed(1) + 'px');
+      });
+      if (this._xHead) this._xHead.textContent = ehcFmt(this._w(h, this._open));
+    }
+    this._xKeys.forEach((k) => {
+      const w = Math.max(0, ehcWatts(h, k.slice(2)) || 0);
+      this._node(k, { val: ehcFmt(w), active: w >= dthr, glow: glow(w) });
+      this._flow(k, w, mix, dthr);
     });
   }
 
@@ -1153,6 +1557,7 @@ class EnergyHubCard extends HTMLElement {
     n.val2.textContent = o.val2 || '';
     n.val2.style.display = o.val2 ? '' : 'none';
     n.val2.style.color = o.val2Color || '';
+    if (o.badge != null && n.badge && n.badge.textContent !== String(o.badge)) n.badge.textContent = o.badge;
     n.sub.textContent = o.sub || '';
     n.sub.style.display = o.sub ? '' : 'none';
     n.top.textContent = o.top || '';
@@ -1268,6 +1673,18 @@ const EHC_EDITOR_SCHEMA = [
     ],
   },
   {
+    type: 'expandable', name: '', title: 'Groups', expanded: false,
+    schema: [
+      { name: 'grouping', selector: { boolean: {} } },
+      { name: 'group_by', selector: { select: { mode: 'dropdown', options: [{ value: 'area', label: 'Area' }, { value: 'label', label: 'Label' }] } } },
+      { name: 'group_labels', selector: { text: { multiple: true } } },
+      { name: 'group_expand', selector: { select: { mode: 'dropdown', options: [{ value: 'popup', label: 'Pop-up' }, { value: 'inline', label: 'In place' }] } } },
+      { name: 'group_timeout', selector: EHC_NUM(0, 300, 's') },
+      { name: 'group_ungrouped', selector: { select: { mode: 'dropdown', options: [{ value: 'ring', label: 'Leave as they are' }, { value: 'other', label: 'Collect into "Other"' }] } } },
+      { name: 'group_min', selector: EHC_NUM(1, 10) },
+    ],
+  },
+  {
     type: 'expandable', name: '', title: 'Labels (leave blank to use the Home Assistant language)', expanded: false,
     schema: ['house', 'grid', 'battery', 'solar', 'to_house', 'to_battery'].map((k) => ({ name: 'label_' + k, selector: { text: {} } })),
   },
@@ -1275,6 +1692,7 @@ const EHC_EDITOR_SCHEMA = [
 const EHC_LABEL_KEYS = ['house', 'grid', 'battery', 'solar', 'to_house', 'to_battery'];
 const EHC_EDITOR_DEFAULTS = {
   phases: 1, battery_scale: 'large', slot_hold_minutes: 30, grid_invert: false, fuse_rating: 100, inverter_limit: 11000, solar_max_power: 6000, auto_discover: false,
+  grouping: false, group_by: 'area', group_expand: 'popup', group_timeout: 20, group_ungrouped: 'ring', group_min: 2,
   max_auto: 6, auto_hold: 120, hide_below: 5, flow_min: 5, device_glow_max: 2000, speed: 1,
 };
 const EHC_EDITOR_LABELS = {
@@ -1287,6 +1705,8 @@ const EHC_EDITOR_LABELS = {
   auto_discover: 'Auto-discover other power sensors', max_auto: 'Maximum auto-discovered devices',
   auto_hold: 'Keep idle devices visible for', hide_below: 'Loads: treat power below this as idle', flow_min: 'Grid, battery and solar wires: idle below', device_glow_max: 'Device glow is strongest at',
   speed: 'Pulse speed multiplier', entity: 'Device power sensor (W)', name: 'Name (optional)', icon: 'Icon (grid-fed only)',
+  grouping: 'Group loads (by area or label)', group_by: 'Group by', group_labels: 'Only use these labels (optional)', group_expand: 'Show a group\'s members as',
+  group_timeout: 'Close an opened group after (0 = never)', group_ungrouped: 'Loads with no group', group_min: 'Smallest group',
   source_grid: 'Fed from the grid (like the car charger)', always_show: 'Always show (never auto-hide)',
 };
 const EHC_DEVICE_SCHEMA = [
