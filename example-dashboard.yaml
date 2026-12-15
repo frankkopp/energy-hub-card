@@ -37,3 +37,4 @@ devices:
 # group_expand: popup                     # popup | inline
 # group_timeout: 20                       # seconds until an opened group closes itself (0 = never)
 # group_ungrouped: ring                   # ring | other
+# unknown: true                         # show the house load that the included devices do not account for

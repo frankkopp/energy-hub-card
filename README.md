@@ -31,8 +31,11 @@ See [`example-dashboard.yaml`](example-dashboard.yaml) for a fuller, commented c
 
 ## Configuring
 
-Add the card from the dashboard editor and use the visual editor for sensors, solar, battery limits and the device list
-(add, remove, reorder, mark as grid-fed or always-shown). The editor also lists every power sensor the card could discover, with a tick to keep each one on the dashboard. Colours are YAML-only.
+Add the card from the dashboard editor and use the visual editor for sensors, solar and battery limits. Its **Devices** list
+shows every power sensor the card can use, discovered and configured alike. Tick a sensor to show it and open **Options** to
+set its name, icon, colour, grid-fed and always-show; untick it to leave it out (its options are hidden). With
+`auto_discover` on, sensors are shown unless unticked; with it off, only ticked ones are. A sensor that is not listed can be
+added at the bottom.
 
 ## Example
 
@@ -78,8 +81,10 @@ devices:
 | `fuse_rating` | `100` | Incoming fuse (A); pylon turns yellow/amber/red/purple at 30/60/75/85 % |
 | `grid_bands` | | Explicit `[[amps, colour], ...]` overriding the fuse-based bands |
 | `device_glow_max` | `2000` | W at which a device's glow is strongest |
-| `devices` | `[]` | Entity ids or `{entity, name, icon, color, source: grid, always_show}` |
+| `devices` | `[]` | Entity ids or `{entity, name, icon, color, source: grid, always_show, enabled}`. `enabled: false` keeps a device's options but leaves it off the dashboard |
 | `auto_discover` | `false` | Also show power-class sensors that are drawing power |
+| `unknown` | `false` | Show an "Unknown" load: the house load minus every included device (idle and hidden ones count too; grid-fed loads are not part of it). Shown while above `hide_below`. Not shown when negative |
+| `unknown_name` / `unknown_color` | translated / `#9e9e9e` | Its name and colour |
 | `exclude` / `max_auto` | `[]` / `6` | Filters for auto discovery. An `exclude` entry that is a full entity id (what the editor writes) matches only that sensor; any other text matches part of an entity id or name. `max_auto` limits discovered loads |
 | `auto_hold` | `120` | Seconds a ring device stays visible after going idle |
 | `slot_hold_minutes` | `30` | Minutes an idle ring device keeps its position. After that its spot is released and the others close up (same order, same colours) |
