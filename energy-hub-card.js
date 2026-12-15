@@ -197,13 +197,13 @@ const ehcPylonSvg = () => {
 const c0 = (c) => [c.battery_scale, !!c.solar, !!c.solar_battery].join(','); // config that changes the geometry
 // Built-in label translations, picked from the Home Assistant language (machine-written: override any of them with `labels:`)
 const EHC_I18N = {
-  en: { house: 'House', grid: 'Grid', battery: 'Battery', solar: 'Solar', to_house: 'to house', to_battery: 'to battery', other: 'Other', unknown: 'Unknown' },
-  fr: { house: 'Maison', grid: 'Réseau', battery: 'Batterie', solar: 'Solaire', to_house: 'vers maison', to_battery: 'vers batterie', other: 'Autres', unknown: 'Inconnu' },
-  de: { house: 'Haus', grid: 'Netz', battery: 'Batterie', solar: 'Solar', to_house: 'zum Haus', to_battery: 'zur Batterie', other: 'Sonstige', unknown: 'Unbekannt' },
-  es: { house: 'Casa', grid: 'Red', battery: 'Batería', solar: 'Solar', to_house: 'a la casa', to_battery: 'a la batería', other: 'Otros', unknown: 'Desconocido' },
-  nl: { house: 'Huis', grid: 'Net', battery: 'Batterij', solar: 'Zon', to_house: 'naar huis', to_battery: 'naar batterij', other: 'Overig', unknown: 'Onbekend' },
-  it: { house: 'Casa', grid: 'Rete', battery: 'Batteria', solar: 'Solare', to_house: 'alla casa', to_battery: 'alla batteria', other: 'Altro', unknown: 'Sconosciuto' },
-  pt: { house: 'Casa', grid: 'Rede', battery: 'Bateria', solar: 'Solar', to_house: 'para a casa', to_battery: 'para a bateria', other: 'Outros', unknown: 'Desconhecido' },
+  en: { house: 'House', grid: 'Grid', battery: 'Battery', solar: 'Solar', to_house: 'to house', to_battery: 'to battery', other: 'Other', unknown: 'Unknown', low_demand: 'Low demand' },
+  fr: { house: 'Maison', grid: 'Réseau', battery: 'Batterie', solar: 'Solaire', to_house: 'vers maison', to_battery: 'vers batterie', other: 'Autres', unknown: 'Inconnu', low_demand: 'Faible conso' },
+  de: { house: 'Haus', grid: 'Netz', battery: 'Batterie', solar: 'Solar', to_house: 'zum Haus', to_battery: 'zur Batterie', other: 'Sonstige', unknown: 'Unbekannt', low_demand: 'Geringer Bedarf' },
+  es: { house: 'Casa', grid: 'Red', battery: 'Batería', solar: 'Solar', to_house: 'a la casa', to_battery: 'a la batería', other: 'Otros', unknown: 'Desconocido', low_demand: 'Baja demanda' },
+  nl: { house: 'Huis', grid: 'Net', battery: 'Batterij', solar: 'Zon', to_house: 'naar huis', to_battery: 'naar batterij', other: 'Overig', unknown: 'Onbekend', low_demand: 'Laag verbruik' },
+  it: { house: 'Casa', grid: 'Rete', battery: 'Batteria', solar: 'Solare', to_house: 'alla casa', to_battery: 'alla batteria', other: 'Altro', unknown: 'Sconosciuto', low_demand: 'Bassa richiesta' },
+  pt: { house: 'Casa', grid: 'Rede', battery: 'Bateria', solar: 'Solar', to_house: 'para a casa', to_battery: 'para a bateria', other: 'Outros', unknown: 'Desconhecido', low_demand: 'Baixa procura' },
 };
 const EHC_RING_MAX = 19; // 7 inner + 12 outer positions
 const EHC_BATTERY_SIZES = { small: [76, 125], medium: [94, 154], large: [112, 184] }; // px at full scale
@@ -423,6 +423,8 @@ class EnergyHubCard extends HTMLElement {
           .pop .pg{display:grid;grid-template-columns:repeat(auto-fill,minmax(80px,1fr));gap:10px}
           .pn{box-sizing:border-box;width:76px;height:76px;justify-self:center;border-radius:50%;border:3px solid var(--c);display:flex;flex-direction:column;
               align-items:center;justify-content:center;text-align:center;cursor:pointer;line-height:1.15;transition:opacity .5s,box-shadow .5s}
+          .pn.lw{border-style:dashed}
+          .pop .pb{font:inherit;line-height:1;cursor:pointer;border:1px solid var(--divider-color,#555);background:transparent;color:var(--primary-text-color);border-radius:50%;width:26px;height:26px;padding:0}
           .pn.idle{opacity:.5}
           .pn.on{box-shadow:0 0 var(--ng,14px) var(--ngs,-2px) var(--c)}
           .pn .val{font-size:12.5px;font-weight:600;color:var(--primary-text-color);white-space:nowrap}
@@ -1323,14 +1325,27 @@ class EnergyHubCard extends HTMLElement {
   _toggle(key) {
     if (this._open === key) return this._close();
     this._open = key;
+    this._low = false;
     this._arm();
     this._expand();
+    this._refresh();
+  }
+
+  _toggleLow() {
+    this._low = !this._low;
+    this._arm();
+    this._expand();
+    this._refresh();
+  }
+
+  _refresh() {
     if (this._open && this._mix) this._applyExpansion(this._hass, this._mix, this._dthr); // show values straight away
   }
 
   _close() {
     clearTimeout(this._openT);
     this._open = null;
+    this._low = false;
     this._collapse();
   }
 
@@ -1366,12 +1381,28 @@ class EnergyHubCard extends HTMLElement {
     this._xKeys = [];
     this._xRows = null;
     this._xHead = null;
+    this._xLowIds = [];
     this._xSig = '';
     if (this._scrim) {
       this._scrim.remove();
       this._scrim = null;
     }
     if (this._root) this._root.querySelectorAll('.node.grp.open').forEach((n) => n.classList.remove('open'));
+  }
+
+  // members of a group split by the display threshold: loads below `hide_below` are gathered under "Low demand"
+  _lowSplit(dev) {
+    const h = this._hass;
+    const thr = this._c.hide_below;
+    const shown = [], low = [];
+    dev.members.forEach((m) => ((ehcWatts(h, m.entity) || 0) < thr ? low : shown).push(m));
+    const by = (a, b) => (ehcWatts(h, b.entity) || 0) - (ehcWatts(h, a.entity) || 0);
+    return { shown: shown.sort(by), low: low.sort(by) };
+  }
+
+  _sigOf(dev) {
+    const lows = new Set(this._lowSplit(dev).low.map((m) => m.entity));
+    return dev.members.map((m) => m.entity + (lows.has(m.entity) ? 'L' : '')).sort().join(',');
   }
 
   _expand() {
@@ -1385,9 +1416,10 @@ class EnergyHubCard extends HTMLElement {
       this._open = null;
       return;
     }
-    const h = this._hass;
-    const members = dev.members.slice().sort((a, b) => (ehcWatts(h, b.entity) || 0) - (ehcWatts(h, a.entity) || 0));
-    this._xSig = dev.members.map((m) => m.entity).sort().join(',');
+    const { shown, low } = this._lowSplit(dev);
+    if (!low.length) this._low = false;
+    this._xLowIds = low.map((m) => m.entity);
+    this._xSig = this._sigOf(dev);
     const secs = Number(this._c.group_timeout);
     const scrim = document.createElement('div');
     scrim.className = 'scrim' + (secs > 0 ? '' : ' hold');
@@ -1401,56 +1433,56 @@ class EnergyHubCard extends HTMLElement {
     this._stage.appendChild(scrim);
     this._scrim = scrim;
     node.el.classList.add('open');
-    if (this._c.group_expand === 'inline') this._expandInline(dev, it, members, scrim);
-    else this._expandPopup(dev, members, scrim);
+    if (this._c.group_expand === 'inline') this._expandInline(dev, it, shown, low, scrim);
+    else this._expandPopup(dev, shown, low, scrim);
   }
 
   _moreInfo(entityId) {
     this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId } }));
   }
 
-  // pop-up: a panel over the card listing every member
-  _expandPopup(dev, members, scrim) {
+  // pop-up: a panel over the card listing the members. Loads below the threshold sit behind one "Low demand" tile.
+  _expandPopup(dev, shown, low, scrim) {
+    const lowName = this._t('low_demand');
     const pop = document.createElement('div');
     pop.className = 'pop';
     pop.innerHTML =
-      '<div class="ph"><ha-icon></ha-icon><span class="pt"></span><span class="pv"></span><button class="px" type="button" aria-label="Close">✕</button></div><div class="pg"></div>';
+      '<div class="ph"><button class="pb" type="button" aria-label="Back">←</button><ha-icon></ha-icon><span class="pt"></span><span class="pv"></span><button class="px" type="button" aria-label="Close">✕</button></div><div class="pg"></div>';
     pop.querySelector('ha-icon').setAttribute('icon', dev.icon);
-    pop.querySelector('.pt').textContent = dev.name;
+    pop.querySelector('.pt').textContent = this._low ? dev.name + ' · ' + lowName : dev.name;
+    const back = pop.querySelector('.pb');
+    back.style.display = this._low ? '' : 'none';
+    back.addEventListener('click', () => this._toggleLow());
     pop.querySelector('.px').addEventListener('click', () => this._close());
     pop.addEventListener('pointermove', () => this._touch());
     const grid = pop.querySelector('.pg');
-    this._xRows = members.map((m) => {
+    const tile = (m, lowTile) => {
       const el = document.createElement('div');
-      el.className = 'pn idle';
+      el.className = 'pn idle' + (lowTile ? ' lw' : '');
       el.style.setProperty('--c', dev.color);
       el.innerHTML = '<div class="val"></div><div class="nm"></div>';
-      el.querySelector('.nm').textContent = m.name;
-      el.title = m.name;
+      el.querySelector('.nm').textContent = lowTile ? `${lowName} (${low.length})` : m.name;
+      el.title = lowTile ? lowName : m.name;
       el.addEventListener('click', () => {
+        if (lowTile) return this._toggleLow();
         this._arm();
         this._moreInfo(m.entity);
       });
       grid.appendChild(el);
-      return { entity: m.entity, el, val: el.querySelector('.val') };
-    });
+      return { entity: lowTile ? null : m.entity, low: lowTile, el, val: el.querySelector('.val') };
+    };
+    this._xRows = (this._low ? low : shown).map((m) => tile(m, false));
+    if (!this._low && low.length) this._xRows.push(tile(null, true));
     this._xHead = pop.querySelector('.pv');
     scrim.appendChild(pop);
   }
 
-  // in place: the members appear as smaller nodes round the group, wired to it
-  _expandInline(dev, it, members, scrim) {
-    const L = this._layoutInfo;
-    const u = L.u;
-    const vb = (this._svg.getAttribute('viewBox') || '0 0 360 400').split(/\s+/).map(Number);
-    const W = vb[2], H = vb[3];
-    const gx = L.hx + it.x, gy = L.hy + it.y;
-    const Dm = Math.max(44, L.D * 0.74);
+  // places n nodes of diameter Dm in a fan round a parent node: away from the hub when there is room, otherwise turned
+  // towards the space; kept on the card and clear of the obstacles
+  _fan(cx, cy, cr, out, n, Dm, obstacles, W, H, u) {
     const rm = Dm / 2;
-    const shown = members.slice(0, 12);
-    const n = shown.length;
     const stepOf = (R) => 2 * Math.asin(Math.min(1, (Dm + 8) / (2 * R)));
-    let Rc = L.r + rm + 14 * u;
+    let Rc = cr + rm + 14 * u;
     while ((n - 1) * stepOf(Rc) > 4.9) Rc *= 1.06; // at most about 280 degrees
     const st = n > 1 ? stepOf(Rc) : 0;
     const mg = rm + 3;
@@ -1458,33 +1490,44 @@ class EnergyHubCard extends HTMLElement {
       q.x = Math.max(mg, Math.min(W - mg, q.x));
       q.y = Math.max(mg, Math.min(H - mg, q.y));
     };
-    // fan out away from the hub when there is room; otherwise turn the fan towards the space
-    const out = Math.atan2(it.uy, it.ux);
+    const hit = (q) => obstacles.reduce((a, o) => a + Math.max(0, o.r + rm + 4 - Math.hypot(q.x - o.x, q.y - o.y)), 0);
     let best = null;
     [0, 40, -40, 80, -80, 120, -120, 180].forEach((off) => {
       const base = out + (off * Math.PI) / 180;
       let cost = 0;
-      const pts = shown.map((m, i) => {
+      const pts = [];
+      for (let i = 0; i < n; i++) {
         const a = base + (i - (n - 1) / 2) * st;
-        const q = { x: gx + Rc * Math.cos(a), y: gy + Rc * Math.sin(a) };
+        const q = { x: cx + Rc * Math.cos(a), y: cy + Rc * Math.sin(a) };
         const x0 = q.x, y0 = q.y;
         clamp(q);
-        cost += Math.hypot(q.x - x0, q.y - y0);
-        return q;
-      });
+        cost += Math.hypot(q.x - x0, q.y - y0) + hit(q) * 1.5;
+        pts.push(q);
+      }
       if (!best || cost < best.cost - 1) best = { cost, pts };
     });
     const pts = best.pts;
     for (let k = 0; k < 60; k++) {
       let moved = false;
       for (let i = 0; i < n; i++) {
-        let dx = pts[i].x - gx, dy = pts[i].y - gy, d = Math.hypot(dx, dy) || 1;
-        const need = L.r + rm + 8;
+        let dx = pts[i].x - cx, dy = pts[i].y - cy, d = Math.hypot(dx, dy) || 1;
+        const need = cr + rm + 8;
         if (d < need - 0.5) {
-          pts[i].x = gx + (dx / d) * need;
-          pts[i].y = gy + (dy / d) * need;
+          pts[i].x = cx + (dx / d) * need;
+          pts[i].y = cy + (dy / d) * need;
           moved = true;
         }
+        obstacles.forEach((o) => {
+          dx = pts[i].x - o.x;
+          dy = pts[i].y - o.y;
+          d = Math.hypot(dx, dy) || 1;
+          const nd = o.r + rm + 4;
+          if (d < nd - 0.5) {
+            pts[i].x = o.x + (dx / d) * nd;
+            pts[i].y = o.y + (dy / d) * nd;
+            moved = true;
+          }
+        });
         for (let j = i + 1; j < n; j++) {
           dx = pts[j].x - pts[i].x;
           dy = pts[j].y - pts[i].y;
@@ -1500,6 +1543,21 @@ class EnergyHubCard extends HTMLElement {
       }
       if (!moved) break;
     }
+    return pts;
+  }
+
+  // in place: the members appear as smaller nodes round the group, wired to it. The "Low demand" node fans out its own members.
+  _expandInline(dev, it, shown, low, scrim) {
+    const L = this._layoutInfo;
+    const u = L.u;
+    const vb = (this._svg.getAttribute('viewBox') || '0 0 360 400').split(/\s+/).map(Number);
+    const W = vb[2], H = vb[3];
+    const gx = L.hx + it.x, gy = L.hy + it.y;
+    const Dm = Math.max(44, L.D * 0.74);
+    const rm = Dm / 2;
+    const items = shown.slice(0, low.length ? 11 : 12).map((m) => ({ key: 'x:' + m.entity, entity: m.entity, name: m.name }));
+    if (low.length) items.push({ key: 'x:__low', low: true, name: this._t('low_demand') });
+    const pts = this._fan(gx, gy, L.r, Math.atan2(it.uy, it.ux), items.length, Dm, [], W, H, u);
     // wires live in the scrim's own svg so the dimming does not fade them
     const svg = document.createElementNS(SVGNS, 'svg');
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
@@ -1509,29 +1567,41 @@ class EnergyHubCard extends HTMLElement {
     const [ogw, ogd] = [this._gw, this._gd];
     this._gw = svg.querySelector('.gw');
     this._gd = svg.querySelector('.gd');
-    shown.forEach((m, i) => {
-      const key = 'x:' + m.entity;
-      const q = pts[i];
-      const dx = q.x - gx, dy = q.y - gy, d = Math.hypot(dx, dy) || 1;
+    const draw = (par, q, m) => {
+      const dx = q.x - par.x, dy = q.y - par.y, d = Math.hypot(dx, dy) || 1;
       const ux = dx / d, uy = dy / d;
-      this._addWire(key, `M${gx + ux * L.r} ${gy + uy * L.r} L${q.x - ux * rm} ${q.y - uy * rm}`);
-      this._addNode(key, q.x, q.y, Dm, { noIcon: true, color: dev.color, entity: m.entity, label: m.name, xn: true });
-      const el = this._nodes.get(key).el;
-      el.addEventListener('click', () => this._arm());
+      this._addWire(m.key, `M${par.x + ux * par.r} ${par.y + uy * par.r} L${q.x - ux * rm} ${q.y - uy * rm}`);
+      this._addNode(
+        m.key, q.x, q.y, Dm,
+        m.low
+          ? { noIcon: true, grp: true, badge: low.length, color: dev.color, label: m.name, xn: true, onClick: () => this._toggleLow() }
+          : { noIcon: true, color: dev.color, entity: m.entity, label: m.name, xn: true }
+      );
+      const el = this._nodes.get(m.key).el;
+      if (!m.low) el.addEventListener('click', () => this._arm());
       el.addEventListener('pointerenter', () => this._touch());
-      this._xKeys.push(key);
-    });
+      this._xKeys.push(m.key);
+    };
+    const gp = { x: gx, y: gy, r: L.r };
+    items.forEach((m, i) => draw(gp, pts[i], m));
+    if (this._low && low.length) {
+      const ti = items.length - 1, tp = pts[ti];
+      const obstacles = [gp, ...pts.slice(0, ti).map((q) => ({ x: q.x, y: q.y, r: rm }))];
+      const sub = low.slice(0, 12).map((m) => ({ key: 'x:' + m.entity, entity: m.entity, name: m.name }));
+      const pts2 = this._fan(tp.x, tp.y, rm, Math.atan2(tp.y - gy, tp.x - gx), sub.length, Dm, obstacles, W, H, u);
+      sub.forEach((m, i) => draw({ x: tp.x, y: tp.y, r: rm }, pts2[i], m));
+    }
     this._gw = ogw;
     this._gd = ogd;
   }
 
-  // a group whose members changed (or that is no longer on show) is rebuilt or closed
+  // a group whose members changed (or that is no longer on show) is rebuilt or closed; so is one where a load crossed the threshold
   _syncExpansion() {
     if (!this._open) return;
     const dev = this._grpDev.get(this._open);
     const L = this._layoutInfo;
     if (!dev || !L || !L.items.some((i) => i.dev.entity === this._open)) return this._close();
-    if (dev.members.map((m) => m.entity).sort().join(',') !== this._xSig) this._expand();
+    if (this._sigOf(dev) !== this._xSig) this._expand();
   }
 
   _applyExpansion(h, mix, dthr) {
@@ -1541,9 +1611,10 @@ class EnergyHubCard extends HTMLElement {
       const f = Math.min(1, w / gmax);
       return { blur: 4 + 30 * f, spread: -2 + 6 * f };
     };
+    const lowW = (this._xLowIds || []).reduce((a, e) => a + Math.max(0, ehcWatts(h, e) || 0), 0);
     if (this._xRows) {
       this._xRows.forEach((r) => {
-        const w = Math.max(0, ehcWatts(h, r.entity) || 0);
+        const w = r.low ? lowW : Math.max(0, ehcWatts(h, r.entity) || 0);
         const g = glow(w);
         r.val.textContent = ehcFmt(w);
         r.el.classList.toggle('idle', w < dthr);
@@ -1551,11 +1622,12 @@ class EnergyHubCard extends HTMLElement {
         r.el.style.setProperty('--ng', g.blur.toFixed(1) + 'px');
         r.el.style.setProperty('--ngs', g.spread.toFixed(1) + 'px');
       });
-      if (this._xHead) this._xHead.textContent = ehcFmt(this._w(h, this._open));
+      if (this._xHead) this._xHead.textContent = ehcFmt(this._low ? lowW : this._w(h, this._open));
     }
     this._xKeys.forEach((k) => {
-      const w = Math.max(0, ehcWatts(h, k.slice(2)) || 0);
-      this._node(k, { val: ehcFmt(w), active: w >= dthr, glow: glow(w) });
+      const isLow = k === 'x:__low';
+      const w = isLow ? lowW : Math.max(0, ehcWatts(h, k.slice(2)) || 0);
+      this._node(k, { val: ehcFmt(w), active: w >= dthr, glow: glow(w), badge: isLow ? this._xLowIds.length : undefined });
       this._flow(k, w, mix, dthr);
     });
   }
@@ -1653,7 +1725,7 @@ class EnergyHubCard extends HTMLElement {
 // ------------------------------------------------------------------ visual editor
 const EHC_ENT = { entity: { domain: 'sensor' } };
 const EHC_NUM = (min, max, unit, step) => ({ number: { min, max, step: step || 1, mode: 'box', ...(unit ? { unit_of_measurement: unit } : {}) } });
-const EHC_LABEL_KEYS = ['house', 'grid', 'battery', 'solar', 'to_house', 'to_battery', 'unknown'];
+const EHC_LABEL_KEYS = ['house', 'grid', 'battery', 'solar', 'to_house', 'to_battery', 'unknown', 'low_demand'];
 const EHC_EDITOR_SCHEMA = [
   { name: 'title', selector: { text: {} } },
   {
@@ -1734,7 +1806,7 @@ const EHC_EDITOR_LABELS = {
   grouping: 'Group loads (by area or label)', group_by: 'Group by', group_labels: 'Only use these labels (optional)', group_expand: 'Show a group\'s members as',
   group_timeout: 'Close an opened group after (0 = never)', group_ungrouped: 'Loads with no group', group_min: 'Smallest group',
   source_grid: 'Fed from the grid (like the car charger)', always_show: 'Always show (never auto-hide)', color: 'Colour (hex, optional)',
-  unknown: 'Show an "Unknown" load (house load the devices do not account for)', unknown_name: 'Unknown load name (optional)', label_unknown: '"Unknown" label',
+  unknown: 'Show an "Unknown" load (house load the devices do not account for)', unknown_name: 'Unknown load name (optional)', label_unknown: '"Unknown" label', label_low_demand: '"Low demand" label (groups)',
 };
 const EHC_DEVICE_SCHEMA = [
   { type: 'grid', name: '', schema: [{ name: 'name', selector: { text: {} } }, { name: 'icon', selector: { icon: {} } }] },

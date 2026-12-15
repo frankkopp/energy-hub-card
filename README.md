@@ -88,7 +88,7 @@ devices:
 | `exclude` / `max_auto` | `[]` / `6` | Filters for auto discovery. An `exclude` entry that is a full entity id (what the editor writes) matches only that sensor; any other text matches part of an entity id or name. `max_auto` limits discovered loads |
 | `auto_hold` | `120` | Seconds a ring device stays visible after going idle |
 | `slot_hold_minutes` | `30` | Minutes an idle ring device keeps its position. After that its spot is released and the others close up (same order, same colours) |
-| `labels` | | Override text: `house`, `grid`, `battery`, `solar`, `to_house`, `to_battery`. Defaults follow the Home Assistant language (en, fr, de, es, nl, it, pt; machine-written) |
+| `labels` | | Override text: `house`, `grid`, `battery`, `solar`, `to_house`, `to_battery`, `unknown`, `low_demand`. Defaults follow the Home Assistant language (en, fr, de, es, nl, it, pt; machine-written) |
 | `hide_below` | `5` | Ring loads only: W below which a load counts as idle (its wire stops and it auto-hides) |
 | `flow_min` | `5` | W below which the grid, battery and solar wires and readouts count as idle |
 | `grouping` | `false` | Gather loads into groups by area or label. Each group is one node showing the combined power; click it to see its members |
@@ -109,7 +109,11 @@ With `grouping: true` loads are collected by Home Assistant area (default) or la
 count badge; its reading is the sum of its members. Click it to open the members: with `group_expand: popup` a panel lists
 all of them (idle ones dimmed), with `inline` they fan out around the group, wired to it. A thin bar across the top shows the
 time left before it closes itself (`group_timeout`); hovering or clicking a member restarts it. Grid-fed (`source: grid`)
-loads are never grouped. A group is shown while any member is active and keeps its ring position like any other load.
+loads are never grouped.
+
+Loads below `hide_below` are not listed individually when a group opens. They sit behind one **Low demand** tile that shows how many
+they are and their combined power. Click it to expand them the same way (a panel with a back arrow, or a second fan of nodes
+in `inline` mode); click it again to fold them away. A load moves between the tile and the list as it crosses the threshold. A group is shown while any member is active and keeps its ring position like any other load.
 
 ## Licence
 MIT
